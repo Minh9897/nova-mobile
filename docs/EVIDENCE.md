@@ -34,9 +34,10 @@ Recorded results (final code state):
 Final debug APK:
 
 - Path: `app/build/outputs/apk/debug/app-debug.apk`
-- Version: 1.1.1 (versionCode 3; direct card mode + LUT preview/LUT import fixes)
-- Size: 10,063,368 bytes
+- Version: 1.1.2 (versionCode 4; adds SAF fsync before success)
 - SHA-256:
+  `ad08dfaca224ace8d1812ce2089f026c2727671d6b6f6aa695d3635c925f0353`
+- v1.1.1 LUT preview/LUT import fixes: SHA-256
   `e9c97a455a6e8ea8f7236e145d63afa79587d397fa21d443db011f31f5cabf87`
 - v1.1.0 direct card mode: 10,063,368 bytes, SHA-256
   `3fdcfb60efa04839daa5b6884e0b93b7338a8c5957315af07e3e5ba387f6b111`
@@ -211,6 +212,21 @@ slot replacement clears exported state and persists after another reopen.
   (`25_ricoh_lut_applied_preview.png`).
 - Ricoh LUTs are custom card LUTs: they appear under **Editor → LUT → Change**
   (Card category), not in the pinned **Film** catalog list.
+
+## v1.1.2 empty R2.NVR after phone export
+
+- Phone DB showed slot 2 recipe `test` (`exportName=TEST`, LUT `card:RICOHBW.CUB`,
+  base camera) with `exportedFingerprint=ffa43d3a…` at 2026-12-23 20:24:34,
+  matching the 202-byte encoded NVR; the card's `NOVAREC/R2.NVR` was 0 bytes
+  (created 20:24) — the card was removed shortly after export. `SafCardFs.write`
+  closed the stream but did not `fsync`, so the app's read-back hit page cache
+  and reported success while the on-card file was still zero on disc.
+- Fix: `SafCardFs.write` now opens via `openFileDescriptor(uri, "wt")` and calls
+  `fd.sync()` after flush before closing; success still requires read-back match.
+- Repaired the existing card `NOVAREC/R2.NVR` (202 bytes, SHA-256 `ffa43d3a…`,
+  CRC32 `E9DD5A6B`) matching the phone DB recipe and verified on host.
+- Unit tests: 43 passed; lint 0 errors; v1.1.2 APK installed on phone via adb
+  (USB debugging), versionCode 4 / versionName 1.1.2.
 
 ## Screenshots (`docs/screenshots/`)
 

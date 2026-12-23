@@ -80,12 +80,11 @@ Optional emulator test (an Android emulator/device connected with API 26+):
 
 The exact recorded build checksum, device evidence and pending real-card/camera
 checks are in [docs/EVIDENCE.md](docs/EVIDENCE.md). Current app version is
-**1.1.1** (versionCode 3): direct card mode, fixed built-in film/LUT preview
-(pink/magenta cast from a Q8 vs 8-bit unit mismatch in NOVALUTS table sampling),
-and card LUT import now accepts long/non-8.3 `.cube`/`.CUB` filenames from the
-selected LUTS folder (e.g. `ricoh-positive.cube` becomes card-visible
-`RICOHPOS.CUB`). Library also has **Import .cube LUT** for picking a file from
-anywhere on the phone/SD card. v1.0.0 was the initial MINH-99 submission.
+**1.1.2** (versionCode 4): adds `fsync` after every SAF card write before
+read-back verification/success, preventing an empty NVR when the card is pulled
+immediately after export. Includes 1.1.1 (direct card mode, fixed built-in
+film/LUT pink preview Q8 bug, long-name `.cube`/`.CUB` card LUT import and
+Library **Import .cube LUT**). v1.0.0 was the initial MINH-99 submission.
 
 ## SD-ready fixtures (for MINH-100)
 

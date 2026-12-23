@@ -2,11 +2,13 @@ package com.nova.mobile.card
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import com.nova.mobile.data.NovaRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 enum class CardFolder { NOVAREC, LUTS }
 
@@ -102,8 +104,19 @@ class SafCardFs(
     override suspend fun write(folder: CardFolder, file: CardFile, bytes: ByteArray): Unit = withContext(Dispatchers.IO) {
         val uri = Uri.parse(file.token)
         try {
-            resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+            // fsync before reporting success: a card pulled right after the write must
+            // not leave a zero-length file when data was still in the page cache.
+            val pfd = resolver.openFileDescriptor(uri, "wt")
                 ?: throw CardFsException("Cannot open '${file.name}' for writing")
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { os ->
+                os.write(bytes)
+                os.flush()
+                try {
+                    os.fd.sync()
+                } catch (_: IOException) {
+                    // Some document providers do not support fsync on their pipe/FD.
+                }
+            }
         } catch (e: SecurityException) {
             throw CardFsException("Permission lost while writing '${file.name}'")
         }
