@@ -3,36 +3,108 @@
 Companion Android app for [NOVA](https://github.com/Minh9897/nova), the SD-card
 firmware mod for the Panasonic Lumix GX80 / GX85 / GX7 Mark II.
 
-The app is an offline recipe/preset editor for NOVA:
+An offline recipe editor, approximate photo preview and SD-card exporter for
+**NOVA Recipe v1** (`.NVR`). Works without a camera card for library, editing
+and preview; no account, network, telemetry or mandatory permission prompt.
 
-- create, edit, duplicate, organise and delete **NOVA recipes**
-- choose a NOVA film simulation, strength, tone, colour mixer, white balance and grain
-- import `.cube` LUTs and set LUT base/opacity
-- preview adjustments on the user's own photos (before/after)
-- export recipes (and any referenced LUTs) to the camera SD card in the
-  format consumed by NOVA's camera-side recipe importer
+## What it does
 
-NOVA's existing eight camera profiles (`NOVAP1.CFG` … `NOVAP8.CFG`) are full
-snapshots of `NOVA.CFG`. Recipes are intentionally smaller: they only carry
-image-rendering settings and leave exposure, video, Fn assignments and
-interface settings untouched. The camera-side importer and quick-pick UI live
-in the NOVA repository.
+- **Library** — create, import, edit, rename, favorite, duplicate, delete and
+  search recipes (not limited to eight); named rows show film, LUT, favorite,
+  assigned slot badges and pending-export state. Delete lists affected slots
+  and never deletes shared LUTs, other recipes or card files.
+- **Recipe editor** — Film (catalog shelf names, valid variants, strength),
+  Live LUT (built-in pack name or imported card `.cube`/`.CUB`, base, opacity),
+  WB (Film WB + manual shifts), Tone, 8-band Color (saturation/hue), labelled
+  still Grain. Defaults are neutral: no film/LUT, canonical, both strengths 100,
+  camera base, Film WB on, manual WB/tone/mixer zero, film-default Lumix grain.
+- **Photo preview** — Android Photo Picker or system document picker, EXIF
+  rotation, screen-sized sampling, read-only source; generated license-cleared
+  test chart when no photo is selected. Press-and-hold original comparison,
+  explicit “Approximate preview” label, explicit warnings for missing assets.
+- **LUT import** — validates `.cube` 3D sizes 2…65, valid domains and exactly
+  N³ finite RGB triples; rejects 1D/shaper, malformed, truncated and oversized
+  inputs with actionable feedback. Files are copied into app storage (no URI
+  dependency), identical content is deduplicated, different files with the same
+  name are distinguished, and a case-insensitive card collision allocates a
+  free 8.3 name and updates the reference.
+- **NVR share/import** — `NOVA Recipe v1` encode/decode with strict bytes, field
+  order, canonical decimals, CRC-32/ISO-HDLC and range/contract validation.
+  Imports are always new recipes. Valid recipes with unresolved references are
+  kept as visibly incomplete drafts and export is blocked until resolved.
+  `ACTION_SEND`/`ACTION_VIEW` intents and system picker are supported.
+- **Slots & SD export** — R1–R8 independent of P profiles. Reads existing slot
+  names when available, preflights selected changes, requires confirmation to
+  replace occupied slots, writes required LUTs first then recipes, verifies
+  read-back, refuses provider-renamed results such as `R1 (1).NVR`, preserves
+  previous contents via safe rename or verified app-private backup with restore,
+  reports per-slot results on interruption, and keeps retries from corrupting
+  successful slots. A separate explicit card-clear action deletes only chosen
+  `NOVAREC/Rk.NVR` files. `NOVA.CFG` and `NOVAPn.CFG` are never written.
+- **Catalog** — metadata pinned to NOVA commit
+  `921667633abf614300731e74775a608810d0afe0`; no third-party LUT tables or image
+  assets are bundled. A user-selected matching `NOVALUTS.BIN` supplies preview
+  tables and entry availability; mismatches are explained and unavailable
+  entries flagged. See [docs/CATALOG.md](docs/CATALOG.md).
 
-## Status
+## Build (reproducible clean checkout)
 
-Planning / initial scaffolding. Implementation is tracked in the Multica
-**Nova** project:
+Requirements:
 
-- mobile app issue: MINH-98 (NOVA Mobile: Android APK recipe editor with SD-card export)
-- camera-side recipe import / quick-pick issue: MINH-97 (Camera recipes: import NOVA Mobile presets from SD card + quick-pick in NOVA launcher)
+- JDK 17 (`JAVA_HOME` set). JDK 17.0.21 was used for the recorded build.
+- Android SDK with `platforms;android-35` and `build-tools;35.0.0`
+  (`ANDROID_HOME` set, or `local.properties` with `sdk.dir=...`).
+- Network access on the first Gradle run to resolve pinned dependencies.
 
-## Planned stack
+```bash
+# From a clean checkout of this repository
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
 
-- Kotlin + Jetpack Compose (Android)
-- Room for offline recipe storage
-- OpenGL ES for photo previews
-- Storage Access Framework for SD-card export (no server, account or network required)
+Optional emulator test (an Android emulator/device connected with API 26+):
 
-## Related repository
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
 
-- Camera firmware mod: <https://github.com/Minh9897/nova>
+- Gradle wrapper: 8.9; Android Gradle Plugin 8.7.3; Kotlin 2.0.21; Compose BOM
+  2024.10.01; Room 2.6.1; compileSdk/targetSdk 35; minSdk 26.
+- Debug APK output: `app/build/outputs/apk/debug/app-debug.apk`
+- Install: `adb install -r app/build/outputs/apk/debug/app-debug.apk`
+- Launch: `adb shell am start -n com.nova.mobile/.MainActivity`
+- No signing keys or service credentials are stored in Git. The debug build uses
+  the standard Android debug keystore generated locally.
+
+The exact recorded build checksum, device evidence and pending real-card/camera
+checks are in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+
+## SD-ready fixtures (for MINH-100)
+
+Generated by the same codec and verified byte-for-byte by unit tests:
+
+```text
+artifacts/sd-ready/NOVAREC/R1.NVR   # fixture A, 214 bytes
+artifacts/sd-ready/NOVAREC/R8.NVR   # fixture B, 222 bytes
+artifacts/sd-ready/LUTS/WARM.CUB    # fixture B LUT, red changes fastest
+```
+
+Copy `NOVAREC/` and `LUTS/` onto the SD card root, keeping any existing
+`NOVALUTS.BIN` and unrelated files. Catalog revision:
+`921667633abf614300731e74775a608810d0afe0`. App commit: see the repository
+commit that added this file / the MINH-99 comment.
+
+## Documentation
+
+- [docs/CATALOG.md](docs/CATALOG.md) — catalog regeneration, pinned revision and attribution.
+- [docs/EVIDENCE.md](docs/EVIDENCE.md) — verification commands, emulator evidence,
+  screenshots and real-card/camera checks still pending.
+- Screenshots: `docs/screenshots/` (library, editor, missing-LUT draft, preview,
+  original hold comparison, slots, export review/report, offline restart).
+
+## Boundary
+
+Only this repository (`nova-mobile`) is implemented. The NOVA camera checkout
+was used read-only as reference for catalog metadata and the shared recipe
+interface. Camera-side import/quick-pick is tracked separately in MINH-100.

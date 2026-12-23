@@ -1,0 +1,82 @@
+package com.nova.mobile
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nova.mobile.catalog.Catalog
+import com.nova.mobile.data.AndroidLutBlobStore
+import com.nova.mobile.data.NovaDatabase
+import com.nova.mobile.data.NovaRepository
+import com.nova.mobile.recipe.LutBase
+import com.nova.mobile.recipe.LutRef
+import com.nova.mobile.recipe.Recipe
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class PersistenceInstrumentedTest {
+    private lateinit var context: Context
+    private lateinit var db: NovaDatabase
+    private lateinit var repo: NovaRepository
+    private val dbName = "nova-persistence-test.db"
+
+    private fun open() {
+        db = Room.databaseBuilder(context, NovaDatabase::class.java, dbName)
+            .allowMainThreadQueries().build()
+        val catalog = Catalog.fromJson(context.assets.open("catalog.json").bufferedReader().use { it.readText() })
+        repo = NovaRepository(db.dao(), AndroidLutBlobStore(File(context.cacheDir, "test-luts")), catalog)
+    }
+
+    @Before fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        context.deleteDatabase(dbName)
+        open()
+    }
+
+    @After fun tearDown() {
+        db.close()
+        context.deleteDatabase(dbName)
+        File(context.cacheDir, "test-luts").deleteRecursively()
+    }
+
+    @Test fun recipeLutFavoriteSlotAndExportedStateSurviveReopen() = runBlocking {
+        val cube = "LUT_3D_SIZE 2\n" + "0 0 0\n".repeat(7) + "1 1 1\n"
+        val lut = repo.importCube("WARM.CUB", cube.toByteArray()).getOrThrow()
+        val recipe = Recipe(
+            title = "Persisted recipe", exportName = "Persisted",
+            film = "Portrait 400", lut = LutRef.Card(lut.allocatedStem), base = LutBase.CAMERA, lutOpacity = 42,
+            favorite = true,
+        )
+        repo.saveRecipe(recipe)
+        repo.assignSlot(1, recipe.id)
+        repo.markSlotExported(1, recipe.id, "fp-1")
+        db.close()
+
+        open()
+        val loaded = repo.recipe(recipe.id)
+        assertNotNull(loaded)
+        assertEquals("Persisted recipe", loaded!!.title)
+        assertEquals(lut.allocatedStem, (loaded.lut as LutRef.Card).stem)
+        assertEquals(42, loaded.lutOpacity)
+        assertEquals(true, loaded.favorite)
+        assertEquals(1, repo.lutEntitiesNow().size)
+        assertEquals(recipe.id, repo.slotStatesNow()[0].recipeId)
+        assertEquals("fp-1", repo.slotStatesNow()[0].exportedFingerprint)
+        // Replace the slot with a different recipe: exported state is cleared, persistence survives.
+        val other = Recipe(title = "Other", exportName = "Other")
+        repo.saveRecipe(other)
+        repo.assignSlot(1, other.id)
+        assertNull(repo.slotStatesNow()[0].exportedFingerprint)
+        db.close(); open()
+        assertEquals(other.id, repo.slotStatesNow()[0].recipeId)
+        assertNull(repo.slotStatesNow()[0].exportedFingerprint)
+    }
+}

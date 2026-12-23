@@ -1,0 +1,15 @@
+NOVA-RECIPE/1
+name=Tokyo Sunset
+film=Portrait 400
+variant=-
+strength=85
+lut=-
+base=camera
+lut_opacity=100
+film_wb=1
+wb=3,-1
+grain=2,0
+tone=-10,12,-15,0,0,0
+sat=8,0,0,-15,0,0,0,0
+hue=0,0,0,0,0,-5,0,0
+crc32=9EC1CD77
