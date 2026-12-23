@@ -26,7 +26,7 @@ export ANDROID_HOME=/path/to/android-sdk
 Recorded results (final code state):
 
 - `:app:assembleDebug` — **BUILD SUCCESSFUL**
-- `:app:testDebugUnitTest` — **38 tests, 0 failed** (`BUILD SUCCESSFUL`)
+- `:app:testDebugUnitTest` — **41 tests, 0 failed** (`BUILD SUCCESSFUL`)
 - `:app:lintDebug` — **0 errors** (only dependency-version update warnings)
 - `:app:connectedDebugAndroidTest` — **1 test passed** on `nova_test(AVD) - 15`
   (API 35)
@@ -34,8 +34,11 @@ Recorded results (final code state):
 Final debug APK:
 
 - Path: `app/build/outputs/apk/debug/app-debug.apk`
-- Size: 10,214,046 bytes
+- Version: 1.1.0 (versionCode 2; direct card mode)
+- Size: 10,063,368 bytes
 - SHA-256:
+  `3fdcfb60efa04839daa5b6884e0b93b7338a8c5957315af07e3e5ba387f6b111`
+- v1.0.0 initial submission: 10,214,046 bytes, SHA-256
   `f736c257bdc44ec99a9e5b86923ad76f6f8b72298242bb9505eb9375391e969e`
 - Install: `adb install -r app/build/outputs/apk/debug/app-debug.apk`
 - Launch: `adb shell am start -n com.nova.mobile/.MainActivity`
@@ -77,7 +80,13 @@ Unit tests (`app/src/test/java/com/nova/mobile/`):
   names do not replace); valid missing-LUT recipe becomes a visibly incomplete
   draft and export blocked until the asset is located; invalid bytes rejected
   without saving; unknown film unresolved draft.
-- **`ExportServiceTest`** — A/B + WARM written and read-back verified; only
+- **`ExportServiceTest`** — direct card mode (v1.1.0): `importCardContents()`
+  loads card R1/R8 + `LUTS/WARM.CUB`, binds synced slots, resolves card LUT refs,
+  is idempotent on re-run and leaves card files untouched; differing local slot
+  kept and reported as conflict; invalid card `R2.NVR` reported without
+  importing; edit card-loaded recipe → `preflight`/`execute` writes edited
+  `R1.NVR` back after confirmation and next reload sees it synced. Existing
+  tests: A/B + WARM written and read-back verified; only
   selected slots exported; identical case-insensitive LUT reused; different
   content collision allocates free 8.3 name and updates the reference; occupied
   slot confirmation + replace; safe-rename backup removed on success; no-rename
@@ -152,6 +161,27 @@ slot replacement clears exported state and persists after another reopen.
   and launches `ACTION_SEND`; `ACTION_SEND` / `ACTION_VIEW` filters import a
   stream as a new recipe (logic covered by `NvrImportTest`).
 
+## Direct card mode (v1.1.0) verification
+
+- Added after MINH-99 camera-side handoff: persisted SAF folders auto-load
+  `NOVAREC/R1..R8.NVR` into the local library (bound to their slots) and
+  `LUTS/*.CUB` into local app storage on folder selection and on app launch;
+  reload is idempotent; local conflicts are not overwritten silently.
+- Editor shows **Save & write card (R1…)** for assigned recipes: saves locally,
+  runs the same preflight, shows occupied-slot replacement confirmation, writes
+  through SAF with safe rename/backup + read-back verification, then refreshes
+  card state.
+- Emulator API 35 end-to-end: persisted `/sdcard/NOVA_SD` folders auto-loaded
+  3 card recipes (`R1`, `R2`, `R8`) and WARM LUT on launch
+  (`18_direct_card_autoload_library.png`); editor showed the direct write button
+  (`19_direct_card_editor_write_button.png`); changed variant of `R1` to
+  `Kodak Portra 400 +`, confirmed **Replace and write**, got `R1: OK — Replaced
+  R1.NVR` (`20_direct_card_write_report.png`); card R1 header now contains
+  `variant=Kodak Portra 400 +`.
+- Boundary unchanged: camera `NOVA.CFG` / `NOVAPn.CFG` and camera profiles are
+  never read or written; only `NOVAREC/Rk.NVR` and `LUTS/*.CUB` are accessed
+  after the user selects those folders.
+
 ## Screenshots (`docs/screenshots/`)
 
 | File | Shows |
@@ -173,6 +203,9 @@ slot replacement clears exported state and persists after another reopen.
 | `15_offline_restart_library.png` | Library after offline force-stop/restart |
 | `16_offline_editor_reopened.png` | Editor reopened offline |
 | `17_card_clear_report.png` | Separate card-clear result (only selected R2 deleted) |
+| `18_direct_card_autoload_library.png` | v1.1.0 auto-loaded card recipes (R1/R2/R8) in library |
+| `19_direct_card_editor_write_button.png` | v1.1.0 editor with **Save & write card (R1)** |
+| `20_direct_card_write_report.png` | v1.1.0 direct card write result (`Replaced R1.NVR`) |
 
 ## Clearly separate: verified vs still pending
 

@@ -117,6 +117,7 @@ fun NovaApp(vm: AppViewModel) {
     val cardFolders by vm.cardFolders.collectAsState()
     val cardScan by vm.cardScan.collectAsState()
     val cardMessage by vm.cardMessage.collectAsState()
+    val isSyncingCard by vm.isSyncingCard.collectAsState()
 
     var showExitDialog by remember { mutableStateOf(false) }
 
@@ -166,6 +167,8 @@ fun NovaApp(vm: AppViewModel) {
                     message = editorMessage,
                     lutAssets = lutAssets,
                     packState = packState,
+                    assignedSlots = snapshot.slots.filter { it.recipe?.id == editorRecipe?.id }.map { it.slot },
+                    hasCardFolder = cardFolders.containsKey(CardFolder.NOVAREC),
                     onBack = ::requestLeaveEditor,
                 )
                 Screen.SLOTS -> SlotsScreen(
@@ -176,6 +179,7 @@ fun NovaApp(vm: AppViewModel) {
                     cardScan = cardScan,
                     cardMessage = cardMessage,
                     lutAssets = lutAssets,
+                    isSyncingCard = isSyncingCard,
                 )
                 Screen.ABOUT -> AboutScreen(vm = vm, packState = packState)
             }
@@ -422,6 +426,8 @@ private fun EditorScreen(
     message: String?,
     lutAssets: List<LutAssetEntity>,
     packState: PackState?,
+    assignedSlots: List<Int>,
+    hasCardFolder: Boolean,
     onBack: () -> Unit,
 ) {
     if (recipe == null) {
@@ -433,6 +439,9 @@ private fun EditorScreen(
     var showVariantDialog by remember { mutableStateOf(false) }
     var showLutDialog by remember { mutableStateOf(false) }
     var showOriginal by remember { mutableStateOf(false) }
+    var cardPlan by remember { mutableStateOf<ExportPreflight?>(null) }
+    var cardReport by remember { mutableStateOf<ExportReport?>(null) }
+    var cardBusy by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.loadPhoto(uri)
@@ -511,6 +520,28 @@ private fun EditorScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Proposed card name: ${recipe.exportName.ifBlank { "(blank)" }}", style = MaterialTheme.typography.labelSmall)
             TextButton(onClick = vm::suggestExportAlias) { Text("Use suggested alias") }
+        }
+        if (assignedSlots.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    enabled = hasCardFolder && !cardBusy,
+                    onClick = {
+                        scope.launch {
+                            cardBusy = true
+                            if (vm.saveEditor()) {
+                                cardPlan = vm.preflightExport(assignedSlots)
+                            }
+                            cardBusy = false
+                        }
+                    },
+                ) {
+                    Text(
+                        if (hasCardFolder) "Save & write card (${assignedSlots.joinToString(", ") { "R$it" }})"
+                        else "Select NOVAREC in Slots to write"
+                    )
+                }
+                if (cardBusy) CircularProgressIndicator(Modifier.width(20.dp).height(20.dp))
+            }
         }
 
         if (resolution != null && !resolution.ok) {
@@ -701,6 +732,57 @@ private fun EditorScreen(
         }
         SelectionDialog("Choose Live LUT", options, { showLutDialog = false })
     }
+
+    cardPlan?.let { p ->
+        AlertDialog(
+            onDismissRequest = { if (!cardBusy) cardPlan = null },
+            title = { Text("Write to card") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    p.slots.forEach { sp ->
+                        Text("R${sp.slot}: ${sp.recipe.exportName} → ${sp.targetName}" + if (sp.occupied) " (replace existing)" else " (new)")
+                    }
+                    p.luts.forEach { lp ->
+                        Text("LUT ${lp.targetName}: " + if (lp.action == com.nova.mobile.card.LutAction.REUSE) "reuse identical" else "write")
+                    }
+                    p.notes.forEach { Text("Note: $it", style = MaterialTheme.typography.labelSmall) }
+                    if (p.errors.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        p.errors.forEach { Text("• $it", color = MaterialTheme.colorScheme.error) }
+                    }
+                    if (p.requiresReplaceConfirmation) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Replacing occupied slot(s); previous contents are backed up/renamed and restored on failure.", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = p.errors.isEmpty() && !cardBusy, onClick = {
+                    scope.launch {
+                        cardBusy = true
+                        cardReport = vm.executeExport(p)
+                        cardPlan = null
+                        cardBusy = false
+                    }
+                }) { Text(if (p.requiresReplaceConfirmation) "Replace and write" else "Write") }
+            },
+            dismissButton = { TextButton(onClick = { cardPlan = null }, enabled = !cardBusy) { Text("Cancel") } },
+        )
+    }
+    cardReport?.let { rep ->
+        AlertDialog(
+            onDismissRequest = { cardReport = null },
+            title = { Text(if (rep.ok) "Card write complete" else "Card write finished with failures") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (rep.error != null) Text(rep.error, color = MaterialTheme.colorScheme.error)
+                    rep.lutResults.forEach { r -> Text("LUT ${r.name}: ${if (r.ok) "OK" else "FAIL"} — ${r.message}") }
+                    rep.slotResults.forEach { r -> Text("R${r.slot}: ${if (r.ok) "OK" else "FAIL"} — ${r.message}") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { cardReport = null }) { Text("Close") } },
+        )
+    }
 }
 
 @Composable
@@ -764,6 +846,7 @@ private fun SlotsScreen(
     cardScan: List<CardSlotScan>,
     cardMessage: String?,
     lutAssets: List<LutAssetEntity>,
+    isSyncingCard: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     var selectedSlots by remember { mutableStateOf(emptySet<Int>()) }
@@ -791,7 +874,7 @@ private fun SlotsScreen(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Text("Card folders (SAF)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Pick NOVAREC and LUTS folders individually on the same SD card. Android may deny selecting the card root. Raw paths and all-files access are not used.", style = MaterialTheme.typography.labelSmall)
+        Text("Pick NOVAREC and LUTS folders individually on the same SD card. Android may deny selecting the card root. Raw paths and all-files access are not used. Selecting a folder auto-loads R1–R8 recipes and LUTS/*.CUB into the library and binds them to their slots; later launches reload the persisted folder.", style = MaterialTheme.typography.labelSmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("NOVAREC: " + if (cardFolders.containsKey(CardFolder.NOVAREC)) "selected" else "not selected", modifier = Modifier.weight(1f))
             OutlinedButton(onClick = { novarecPicker.launch(null) }) { Text("Select NOVAREC") }
@@ -802,8 +885,14 @@ private fun SlotsScreen(
             OutlinedButton(onClick = { lutsPicker.launch(null) }) { Text("Select LUTS") }
             if (cardFolders.containsKey(CardFolder.LUTS)) TextButton(onClick = { vm.clearCardFolder(CardFolder.LUTS) }) { Text("Clear") }
         }
+        if (isSyncingCard) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CircularProgressIndicator(Modifier.width(18.dp).height(18.dp))
+                Text("Loading recipes and LUTs from card…", style = MaterialTheme.typography.labelSmall)
+            }
+        }
         if (cardMessage != null) Text(cardMessage!!, style = MaterialTheme.typography.labelSmall)
-        TextButton(onClick = { scope.launch { vm.refreshCardScan() } }) { Text("Read existing slot names from card") }
+        TextButton(enabled = !isSyncingCard, onClick = { scope.launch { vm.syncFromCard() } }) { Text("Reload card recipes & LUTs") }
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
 
         Text("Slots R1–R8 (independent of P profiles)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

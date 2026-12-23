@@ -112,6 +112,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val cardFolders = MutableStateFlow(loadCardFolders())
     val cardScan = MutableStateFlow<List<CardSlotScan>>(emptyList())
     val cardMessage = MutableStateFlow<String?>(null)
+    val isSyncingCard = MutableStateFlow(false)
 
     private val recipesFlow = repository.observeRecipes()
     private val lutsFlow = repository.observeLutAssets()
@@ -170,6 +171,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Re-render when the selected NOVALUTS.BIN changes.
         viewModelScope.launch {
             container.packState.collect { if (editorRecipe.value != null) scheduleRender() }
+        }
+        // Direct card mode: folders persist via SAF; reload card recipes/LUTs on launch.
+        if (cardFolders.value.isNotEmpty()) {
+            viewModelScope.launch { syncFromCard() }
         }
     }
 
@@ -538,6 +543,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cardFolders.value = loadCardFolders()
         cardScan.value = emptyList()
         cardMessage.value = "Selected ${folder.name} folder. Persisted read/write access."
+        viewModelScope.launch { syncFromCard() }
     }
 
     fun clearCardFolder(folder: CardFolder) {
@@ -568,6 +574,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             cardMessage.value = "Card scan failed: ${e.message ?: "provider error"}"
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Direct card mode: loads NOVAREC/R1..R8.NVR into the local library (bound to
+     * their slots) and imports LUTS/ .CUB files so card recipes resolve and preview.
+     * Does not touch NOVA.CFG or camera profiles.
+     */
+    suspend fun syncFromCard(): String {
+        if (cardFolders.value.isEmpty()) {
+            cardMessage.value = "Select NOVAREC and LUTS folders in Slots first."
+            return cardMessage.value!!
+        }
+        isSyncingCard.value = true
+        return try {
+            val res = exportService().importCardContents()
+            cardScan.value = res.scannedRecipes.map { (slot, recipe) -> CardSlotScan(slot, "R$slot.NVR", recipe.exportName) }
+            val summary = buildString {
+                append("Loaded ${res.importedRecipes.size} recipe(s)")
+                if (res.importedLuts.isNotEmpty()) append(" and ${res.importedLuts.size} LUT(s)")
+                if (res.scannedRecipes.isNotEmpty()) append(" from card (${res.scannedRecipes.joinToString(", ") { "R${it.first}" }} present)")
+                if (res.conflicts.isNotEmpty() || res.errors.isNotEmpty()) append("; see notes below")
+                append(".")
+            }
+            val details = (res.errors + res.conflicts).distinct()
+            cardMessage.value = if (details.isEmpty()) summary else summary + " " + details.joinToString(" | ")
+            scheduleRender()
+            cardMessage.value!!
+        } catch (e: Exception) {
+            cardMessage.value = "Card load failed: ${e.message ?: "provider error"}"
+            cardMessage.value!!
+        } finally {
+            isSyncingCard.value = false
         }
     }
 

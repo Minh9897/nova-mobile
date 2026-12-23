@@ -66,6 +66,15 @@ data class CardSlotScan(
     val recipeName: String?,
 )
 
+data class CardSyncResult(
+    val scannedRecipes: List<Pair<Int, Recipe>> = emptyList(),
+    val importedSlots: List<Int> = emptyList(),
+    val importedRecipes: List<Recipe> = emptyList(),
+    val importedLuts: List<String> = emptyList(),
+    val conflicts: List<String> = emptyList(),
+    val errors: List<String> = emptyList(),
+)
+
 /**
  * Preflights and writes NOVAREC/R1..R8.NVR and LUTS/ .CUB files through CardFs only.
  * Never touches NOVA.CFG, NOVAPn.CFG, DCIM or unrelated card files.
@@ -88,6 +97,112 @@ class ExportService(
             out.add(CardSlotScan(slot, f.name, recipeName))
         }
         return out
+    }
+
+    /**
+     * Direct card mode: imports all LUTS/ .CUB files assets into app storage and
+     * loads NOVAREC/R1..R8.NVR into the local library bound to their slots.
+     * Re-running is idempotent; differing local slots are kept and reported as
+     * conflicts instead of being overwritten.
+     */
+    suspend fun importCardContents(): CardSyncResult {
+        val errors = mutableListOf<String>()
+        val conflicts = mutableListOf<String>()
+        val importedLuts = mutableListOf<String>()
+        val importedRecipes = mutableListOf<Recipe>()
+        val importedSlots = mutableListOf<Int>()
+        val scanned = mutableListOf<Pair<Int, Recipe>>()
+
+        if (cardFs.hasFolder(CardFolder.LUTS)) {
+            val lutFiles = try {
+                cardFs.list(CardFolder.LUTS)
+            } catch (e: Exception) {
+                errors += "Cannot list LUTS folder: ${e.message ?: "provider error"}"
+                emptyList()
+            }
+            for (f in lutFiles.filter { it.name.endsWith(".CUB", ignoreCase = true) }) {
+                val stem = f.name.substringBeforeLast('.').uppercase()
+                if (!stem.matches(Regex("[A-Z0-9_]{1,8}"))) {
+                    conflicts += "Skipped LUT '${f.name}': file name is not an 8.3 card name"
+                    continue
+                }
+                try {
+                    val bytes = cardFs.read(CardFolder.LUTS, f)
+                    val res = repository.importCube(f.name, bytes, stem)
+                    res.onSuccess { r ->
+                        if (!r.deduplicated) importedLuts += "${r.allocatedStem}.CUB"
+                        if (r.note != null) conflicts += r.note!!
+                        if (!r.allocatedStem.equals(stem, ignoreCase = true)) {
+                            conflicts += "Card LUT '${f.name}' was stored as '${r.allocatedStem}.CUB' because another local LUT used that name."
+                        }
+                    }.onFailure { errors += "Skipped LUT '${f.name}': ${it.message}" }
+                } catch (e: Exception) {
+                    errors += "Cannot read LUT '${f.name}': ${e.message ?: "provider error"}"
+                }
+            }
+        }
+
+        if (!cardFs.hasFolder(CardFolder.NOVAREC)) {
+            if (errors.isEmpty() && importedLuts.isEmpty() && conflicts.isEmpty()) {
+                errors += "Select the card NOVAREC folder to load recipes"
+            }
+            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors)
+        }
+        val files = try {
+            cardFs.list(CardFolder.NOVAREC)
+        } catch (e: Exception) {
+            errors += "Cannot list NOVAREC folder: ${e.message ?: "provider error"}"
+            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors)
+        }
+        val luts = repository.lutEntitiesNow()
+        val resolver = RecipeResolver(catalog, luts.map { it.toInfo() }, packBuiltinNames)
+        val slotStates = repository.slotStatesNow().associateBy { it.slot }
+        val localRecipes = repository.recipesNow().associateBy { it.id }
+
+        for (slot in 1..8) {
+            val targetName = "R$slot.NVR"
+            val file = files.firstOrNull { it.name.equals(targetName, ignoreCase = true) } ?: continue
+            val bytes = try {
+                cardFs.read(CardFolder.NOVAREC, file)
+            } catch (e: Exception) {
+                errors += "Cannot read R$slot ($targetName): ${e.message ?: "provider error"}"
+                continue
+            }
+            val parsed = try {
+                RecipeCodec.decode(bytes)
+            } catch (e: Exception) {
+                conflicts += "R$slot ($targetName) is not a valid NOVA Recipe v1 file: ${e.message}"
+                continue
+            }
+            scanned += slot to parsed
+            val existingSlot = slotStates[slot]
+            val existingRecipe = existingSlot?.recipeId?.let { localRecipes[it] }
+            val cardFp = NovaRepository.sha256Hex(bytes)
+            if (existingRecipe != null) {
+                val localFp = runCatching { NovaRepository.sha256Hex(RecipeCodec.encodeBytes(existingRecipe, resolver)) }.getOrNull()
+                if (existingSlot.exportedFingerprint == cardFp || localFp == cardFp) {
+                    repository.markSlotExported(slot, existingRecipe.id, cardFp)
+                    if (existingRecipe.draft && resolver.resolve(existingRecipe).ok) {
+                        repository.saveRecipe(existingRecipe.copy(draft = false))
+                    }
+                } else {
+                    conflicts += "R$slot on card ('${parsed.exportName}') differs from local '${existingRecipe.title}'; local kept — export or card-clear to resolve."
+                }
+                continue
+            }
+            val res = resolver.resolve(parsed)
+            val draft = !res.ok
+            val saved = parsed.copy(draft = draft)
+            repository.saveRecipe(saved)
+            repository.assignSlot(slot, saved.id)
+            repository.markSlotExported(slot, saved.id, cardFp)
+            importedRecipes += saved
+            importedSlots += slot
+            if (draft) {
+                conflicts += "R$slot imported as incomplete draft: " + (res.errors + res.unresolved.map { it.message }).joinToString("; ")
+            }
+        }
+        return CardSyncResult(scanned, importedSlots, importedRecipes, importedLuts, conflicts, errors)
     }
 
     suspend fun preflight(requestedSlots: List<Int>): ExportPreflight {

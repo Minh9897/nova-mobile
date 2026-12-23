@@ -33,6 +33,7 @@ and preview; no account, network, telemetry or mandatory permission prompt.
   Imports are always new recipes. Valid recipes with unresolved references are
   kept as visibly incomplete drafts and export is blocked until resolved.
   `ACTION_SEND`/`ACTION_VIEW` intents and system picker are supported.
+- **Direct card mode (v1.1.0)** — After you pick `NOVAREC` and `LUTS` once, Android SAF persists access. Selecting a folder and every later launch auto-load `NOVAREC/R1..R8.NVR` into the library bound to their slots and import `LUTS/*.CUB` assets (deduplicated), so card recipes resolve and preview. Identical reloads are idempotent; differing local slots are kept and reported as conflicts. Recipes assigned to slots show **Save & write card (R1…)** in the editor: Save then preflight/replace confirmation, backup, write and read-back verification directly to the card. Easy editing of card recipes without manual re-import; `NOVA.CFG` and `NOVAPn.CFG` are still never read or written.
 - **Slots & SD export** — R1–R8 independent of P profiles. Reads existing slot
   names when available, preflights selected changes, requires confirmation to
   replace occupied slots, writes required LUTs first then recipes, verifies
@@ -78,7 +79,9 @@ Optional emulator test (an Android emulator/device connected with API 26+):
   the standard Android debug keystore generated locally.
 
 The exact recorded build checksum, device evidence and pending real-card/camera
-checks are in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+checks are in [docs/EVIDENCE.md](docs/EVIDENCE.md). Current app version is
+**1.1.0** (versionCode 2) with direct card mode; v1.0.0 is the initial
+MINH-99 submission.
 
 ## SD-ready fixtures (for MINH-100)
 

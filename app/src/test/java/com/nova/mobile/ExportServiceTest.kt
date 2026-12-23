@@ -247,6 +247,82 @@ class ExportServiceTest {
         assertFalse(report.ok)
     }
 
+    @Test fun directCardImportLoadsRecipesAndLutsAndIsIdempotent() = runTest {
+        fs.put(CardFolder.NOVAREC, "R1.NVR", TestData.fixtureA.toByteArray())
+        fs.put(CardFolder.NOVAREC, "R8.NVR", TestData.fixtureB.toByteArray())
+        fs.put(CardFolder.LUTS, "WARM.CUB", TestData.warmCube.toByteArray())
+        val first = service.importCardContents()
+        assertTrue((first.errors + first.conflicts).joinToString(), first.errors.isEmpty() && first.conflicts.isEmpty())
+        assertEquals(listOf(1, 8), first.importedSlots)
+        assertEquals(2, first.importedRecipes.size)
+        assertEquals(listOf("WARM.CUB"), first.importedLuts)
+        assertEquals(setOf(1, 8), first.scannedRecipes.map { it.first }.toSet())
+        assertEquals(2, repo.recipesNow().size)
+        assertEquals(1, repo.lutEntitiesNow().size)
+        val slots = repo.slotStatesNow()
+        assertEquals("Tokyo Sunset", repo.recipe(slots.first { it.slot == 1 }.recipeId!!)!!.title)
+        val r8 = repo.recipe(slots.first { it.slot == 8 }.recipeId!!)!!
+        assertEquals("Warm Test", r8.title)
+        assertFalse(r8.draft)
+        assertEquals(LutRef.Card("WARM"), r8.lut)
+        assertEquals(NovaRepository.sha256Hex(TestData.fixtureA.toByteArray()), slots.first { it.slot == 1 }.exportedFingerprint)
+        assertEquals(NovaRepository.sha256Hex(TestData.fixtureB.toByteArray()), slots.first { it.slot == 8 }.exportedFingerprint)
+
+        // Second load is idempotent: no duplicate recipes/LUTs and no conflicts.
+        val second = service.importCardContents()
+        assertTrue((second.errors + second.conflicts).joinToString(), second.errors.isEmpty() && second.conflicts.isEmpty())
+        assertTrue(second.importedSlots.isEmpty())
+        assertTrue(second.importedRecipes.isEmpty())
+        assertTrue(second.importedLuts.isEmpty())
+        assertEquals(2, repo.recipesNow().size)
+        assertEquals(1, repo.lutEntitiesNow().size)
+        // Card files untouched by loading.
+        assertEquals(TestData.fixtureA, String(fs.get(CardFolder.NOVAREC, "R1.NVR"), Charsets.US_ASCII))
+        assertEquals(TestData.fixtureB, String(fs.get(CardFolder.NOVAREC, "R8.NVR"), Charsets.US_ASCII))
+    }
+
+    @Test fun directCardImportKeepsLocalOnConflictAndReportsInvalidCardFile() = runTest {
+        val local = Recipe(title = "Local Wins", exportName = "Local Wins")
+        repo.saveRecipe(local)
+        repo.assignSlot(1, local.id)
+        repo.markSlotExported(1, local.id, "local-fp")
+        fs.put(CardFolder.NOVAREC, "R1.NVR", TestData.fixtureA.toByteArray())
+        fs.put(CardFolder.NOVAREC, "R2.NVR", "not a recipe".toByteArray())
+        val res = service.importCardContents()
+        assertTrue(res.importedSlots.isEmpty())
+        assertTrue(res.conflicts.any { it.contains("R1 on card") && it.contains("local kept") })
+        assertTrue(res.conflicts.any { it.contains("R2") && it.contains("not a valid") })
+        assertEquals(local.id, repo.slotStatesNow().first { it.slot == 1 }.recipeId)
+        assertEquals("local-fp", repo.slotStatesNow().first { it.slot == 1 }.exportedFingerprint)
+        assertNull(repo.slotStatesNow().first { it.slot == 2 }.recipeId)
+        assertEquals(1, repo.recipesNow().size)
+    }
+
+    @Test fun directCardEditFlowWritesEditedRecipeBackToSameSlot() = runTest {
+        fs.put(CardFolder.NOVAREC, "R1.NVR", TestData.fixtureA.toByteArray())
+        fs.put(CardFolder.NOVAREC, "R8.NVR", TestData.fixtureB.toByteArray())
+        fs.put(CardFolder.LUTS, "WARM.CUB", TestData.warmCube.toByteArray())
+        service.importCardContents()
+        val slots = repo.slotStatesNow()
+        val rid = slots.first { it.slot == 1 }.recipeId!!
+        val edited = repo.recipe(rid)!!.copy(exportName = "Tokyo Sunset 2")
+        repo.saveRecipe(edited)
+        val plan = service.preflight(listOf(1))
+        assertTrue(plan.errors.toString(), plan.errors.isEmpty())
+        assertTrue(plan.requiresReplaceConfirmation)
+        assertFalse(plan.requiresReplaceConfirmation && plan.slots[0].alreadyMatches)
+        val report = service.execute(plan)
+        assertTrue(report.slotResults.joinToString { it.message }, report.ok)
+        val updated = RecipeCodec.decode(fs.get(CardFolder.NOVAREC, "R1.NVR"))
+        assertEquals("Tokyo Sunset 2", updated.exportName)
+        assertEquals(TestData.fixtureB, String(fs.get(CardFolder.NOVAREC, "R8.NVR"), Charsets.US_ASCII))
+        assertEquals(TestData.warmCube, String(fs.get(CardFolder.LUTS, "WARM.CUB")))
+        // Subsequent reload sees the edited card recipe as synced, not a conflict.
+        val reload = service.importCardContents()
+        assertTrue((reload.errors + reload.conflicts).joinToString(), reload.errors.isEmpty() && reload.conflicts.isEmpty())
+        assertTrue(reload.importedSlots.isEmpty())
+    }
+
     @Test fun clearCardSlotsDeletesOnlyExplicitlySelectedNvrFiles() = runTest {
         fs.put(CardFolder.NOVAREC, "R1.NVR", "one".toByteArray())
         fs.put(CardFolder.NOVAREC, "R2.NVR", "two".toByteArray())
