@@ -111,6 +111,14 @@ class CubeParserTest {
         assertNotNull(pack.sampleRgb("Warm film", 128f, 128f, 128f))
         assertNull(pack.sampleRgb("Missing", 0f, 0f, 0f))
 
+        // Identity 9-cube must return identity colours (regression: Q8 output was not
+        // divided by 256, clipping every sampled colour to magenta/pink 255,0,255).
+        val identity = NovaPack.parse(TestData.identityPackBytes())
+        val gray = identity.sampleRgb("Identity (test)", 128f, 128f, 128f)!!
+        assertEquals(128f / 255f, gray[0], 0.006f); assertEquals(128f / 255f, gray[1], 0.006f); assertEquals(128f / 255f, gray[2], 0.006f)
+        val red = identity.sampleRgb("Identity (test)", 220f, 40f, 40f)!!
+        assertEquals(220f / 255f, red[0], 0.01f); assertEquals(40f / 255f, red[1], 0.01f); assertEquals(40f / 255f, red[2], 0.01f)
+
         try { NovaPack.parse(byteArrayOf(1, 2, 3)); fail() } catch (e: Exception) { assertTrue(e.message!!.contains("too short")) }
         try { NovaPack.parse("XXXX".toByteArray() + bytes.copyOfRange(4, bytes.size)); fail() } catch (e: Exception) { assertTrue(e.message!!.contains("NLUT")) }
         try { NovaPack.parse(bytes.copyOf(bytes.size - 10)); fail() } catch (e: Exception) { assertTrue(e.message!!.contains("truncated")) }

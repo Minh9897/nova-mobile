@@ -48,6 +48,22 @@ hue=0,0,0,0,0,-5,0,0
 crc32=501DF89F
 """
 
+    /** Synthetic NLUT pack containing one 9x9x9 identity table under the given record name. */
+    fun identityPackBytes(recordName: String = "Identity (test)", recordSize: Int = 2212): ByteArray {
+        val bytes = ByteArray(8 + recordSize)
+        "NLUT".toByteArray(Charsets.US_ASCII).copyInto(bytes, 0)
+        bytes[4] = 1; bytes[5] = 0
+        bytes[6] = (recordSize and 0xFF).toByte(); bytes[7] = ((recordSize shr 8) and 0xFF).toByte()
+        recordName.toByteArray(Charsets.US_ASCII).copyInto(bytes, 8, 0, minOf(recordName.length, 19))
+        var ti = 8 + 24
+        for (iy in 0 until 9) for (ib in 0 until 9) for (ir in 0 until 9) {
+            bytes[ti++] = minOf(iy * 8, 63).toByte()
+            bytes[ti++] = minOf(ib * 8, 63).toByte()
+            bytes[ti++] = minOf(ir * 8, 63).toByte()
+        }
+        return bytes
+    }
+
     val warmCube: String = """LUT_3D_SIZE 2
 0 0 0
 1 0 0

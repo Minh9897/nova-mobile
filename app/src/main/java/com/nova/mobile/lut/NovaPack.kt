@@ -98,7 +98,8 @@ private fun lut9Sample(bytes: ByteArray, tableStart: Int, y: Float, cb: Float, c
                 acc += w.toLong() * v
             }
         }
-        out[c] = ((acc + (1L shl 15)) shr 16).toFloat() // 0..255
+        // lut9Sample returns Q8 (8-bit code * 256), matching lutc.c; convert to 0..255.
+        out[c] = ((acc + (1L shl 15)) shr 16).toFloat() / 256f
     }
     return out
 }

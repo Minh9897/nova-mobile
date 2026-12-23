@@ -252,7 +252,7 @@ class ExportServiceTest {
         fs.put(CardFolder.NOVAREC, "R8.NVR", TestData.fixtureB.toByteArray())
         fs.put(CardFolder.LUTS, "WARM.CUB", TestData.warmCube.toByteArray())
         val first = service.importCardContents()
-        assertTrue((first.errors + first.conflicts).joinToString(), first.errors.isEmpty() && first.conflicts.isEmpty())
+        assertTrue("luts=${repo.lutEntitiesNow().map { it.cardStem + "/" + it.fileName }} imported=${first.importedLuts} notes=${first.notes} errors=${first.errors} conflicts=${first.conflicts}", first.errors.isEmpty() && first.conflicts.isEmpty())
         assertEquals(listOf(1, 8), first.importedSlots)
         assertEquals(2, first.importedRecipes.size)
         assertEquals(listOf("WARM.CUB"), first.importedLuts)
@@ -279,6 +279,25 @@ class ExportServiceTest {
         // Card files untouched by loading.
         assertEquals(TestData.fixtureA, String(fs.get(CardFolder.NOVAREC, "R1.NVR"), Charsets.US_ASCII))
         assertEquals(TestData.fixtureB, String(fs.get(CardFolder.NOVAREC, "R8.NVR"), Charsets.US_ASCII))
+    }
+
+    @Test fun directCardImportAcceptsLongCubeFilenameAndListsIt() = runTest {
+        fs.put(CardFolder.LUTS, "ricoh-positive.cube", TestData.warmCube.toByteArray())
+        fs.put(CardFolder.NOVAREC, "R1.NVR", TestData.fixtureA.toByteArray())
+        val res = service.importCardContents()
+        assertTrue("errors=${res.errors} conflicts=${res.conflicts} notes=${res.notes}", res.errors.isEmpty() && res.conflicts.isEmpty())
+        assertEquals(listOf("RICOHPOS.CUB"), res.importedLuts)
+        assertTrue(res.notes.any { it.contains("ricoh-positive.cube") && it.contains("RICOHPOS.CUB") && it.contains("long") })
+        val asset = repo.lutEntitiesNow().single()
+        assertEquals("RICOHPOS", asset.cardStem)
+        assertEquals("ricoh-positive", asset.displayName)
+        val recipe = repo.recipe(repo.slotStatesNow().first { it.slot == 1 }.recipeId!!)!!
+        assertFalse(recipe.draft)
+        // Idempotent second load: no duplicate import and no repeated long-name note.
+        val second = service.importCardContents()
+        assertTrue(second.importedLuts.isEmpty())
+        assertTrue(second.notes.isEmpty())
+        assertEquals(1, repo.lutEntitiesNow().size)
     }
 
     @Test fun directCardImportKeepsLocalOnConflictAndReportsInvalidCardFile() = runTest {

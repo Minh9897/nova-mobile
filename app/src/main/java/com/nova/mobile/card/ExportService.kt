@@ -73,6 +73,7 @@ data class CardSyncResult(
     val importedLuts: List<String> = emptyList(),
     val conflicts: List<String> = emptyList(),
     val errors: List<String> = emptyList(),
+    val notes: List<String> = emptyList(),
 )
 
 /**
@@ -109,6 +110,7 @@ class ExportService(
         val errors = mutableListOf<String>()
         val conflicts = mutableListOf<String>()
         val importedLuts = mutableListOf<String>()
+        val notes = mutableListOf<String>()
         val importedRecipes = mutableListOf<Recipe>()
         val importedSlots = mutableListOf<Int>()
         val scanned = mutableListOf<Pair<Int, Recipe>>()
@@ -120,20 +122,19 @@ class ExportService(
                 errors += "Cannot list LUTS folder: ${e.message ?: "provider error"}"
                 emptyList()
             }
-            for (f in lutFiles.filter { it.name.endsWith(".CUB", ignoreCase = true) }) {
-                val stem = f.name.substringBeforeLast('.').uppercase()
-                if (!stem.matches(Regex("[A-Z0-9_]{1,8}"))) {
-                    conflicts += "Skipped LUT '${f.name}': file name is not an 8.3 card name"
-                    continue
-                }
+            for (f in lutFiles.filter { it.name.lowercase().let { n -> n.endsWith(".cube") || n.endsWith(".cub") } }) {
+                val baseStem = f.name.substringBeforeLast('.').uppercase()
+                val valid83 = baseStem.matches(Regex("[A-Z0-9_]{1,8}"))
                 try {
                     val bytes = cardFs.read(CardFolder.LUTS, f)
-                    val res = repository.importCube(f.name, bytes, stem)
+                    val res = repository.importCube(f.name, bytes, if (valid83) baseStem else null)
                     res.onSuccess { r ->
                         if (!r.deduplicated) importedLuts += "${r.allocatedStem}.CUB"
-                        if (r.note != null) conflicts += r.note!!
-                        if (!r.allocatedStem.equals(stem, ignoreCase = true)) {
-                            conflicts += "Card LUT '${f.name}' was stored as '${r.allocatedStem}.CUB' because another local LUT used that name."
+                        if (r.note != null) notes += r.note!!
+                        if (!r.deduplicated && !valid83) {
+                            notes += "LUT '${f.name}' has a long/non-8.3 name; imported as '${r.allocatedStem}.CUB' (camera-visible name on export)."
+                        } else if (!r.deduplicated && !r.allocatedStem.equals(baseStem, ignoreCase = true)) {
+                            notes += "Card LUT '${f.name}' was stored as '${r.allocatedStem}.CUB' because another local LUT used that name."
                         }
                     }.onFailure { errors += "Skipped LUT '${f.name}': ${it.message}" }
                 } catch (e: Exception) {
@@ -146,13 +147,13 @@ class ExportService(
             if (errors.isEmpty() && importedLuts.isEmpty() && conflicts.isEmpty()) {
                 errors += "Select the card NOVAREC folder to load recipes"
             }
-            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors)
+            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors, notes)
         }
         val files = try {
             cardFs.list(CardFolder.NOVAREC)
         } catch (e: Exception) {
             errors += "Cannot list NOVAREC folder: ${e.message ?: "provider error"}"
-            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors)
+            return CardSyncResult(emptyList(), emptyList(), emptyList(), importedLuts, conflicts, errors, notes)
         }
         val luts = repository.lutEntitiesNow()
         val resolver = RecipeResolver(catalog, luts.map { it.toInfo() }, packBuiltinNames)
@@ -202,7 +203,7 @@ class ExportService(
                 conflicts += "R$slot imported as incomplete draft: " + (res.errors + res.unresolved.map { it.message }).joinToString("; ")
             }
         }
-        return CardSyncResult(scanned, importedSlots, importedRecipes, importedLuts, conflicts, errors)
+        return CardSyncResult(scanned, importedSlots, importedRecipes, importedLuts, conflicts, errors, notes)
     }
 
     suspend fun preflight(requestedSlots: List<Int>): ExportPreflight {

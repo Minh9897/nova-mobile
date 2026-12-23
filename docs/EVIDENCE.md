@@ -26,7 +26,7 @@ export ANDROID_HOME=/path/to/android-sdk
 Recorded results (final code state):
 
 - `:app:assembleDebug` — **BUILD SUCCESSFUL**
-- `:app:testDebugUnitTest` — **41 tests, 0 failed** (`BUILD SUCCESSFUL`)
+- `:app:testDebugUnitTest` — **43 tests, 0 failed** (`BUILD SUCCESSFUL`)
 - `:app:lintDebug` — **0 errors** (only dependency-version update warnings)
 - `:app:connectedDebugAndroidTest` — **1 test passed** on `nova_test(AVD) - 15`
   (API 35)
@@ -34,9 +34,11 @@ Recorded results (final code state):
 Final debug APK:
 
 - Path: `app/build/outputs/apk/debug/app-debug.apk`
-- Version: 1.1.0 (versionCode 2; direct card mode)
+- Version: 1.1.1 (versionCode 3; direct card mode + LUT preview/LUT import fixes)
 - Size: 10,063,368 bytes
 - SHA-256:
+  `e9c97a455a6e8ea8f7236e145d63afa79587d397fa21d443db011f31f5cabf87`
+- v1.1.0 direct card mode: 10,063,368 bytes, SHA-256
   `3fdcfb60efa04839daa5b6884e0b93b7338a8c5957315af07e3e5ba387f6b111`
 - v1.0.0 initial submission: 10,214,046 bytes, SHA-256
   `f736c257bdc44ec99a9e5b86923ad76f6f8b72298242bb9505eb9375391e969e`
@@ -182,6 +184,34 @@ slot replacement clears exported state and persists after another reopen.
   never read or written; only `NOVAREC/Rk.NVR` and `LUTS/*.CUB` are accessed
   after the user selects those folders.
 
+## v1.1.1 LUT preview / Ricoh LUT fixes
+
+- **Pink/magenta preview root cause:** `NovaPack.lut9Sample` returned Q8 codes
+  (0..65280), but `NovaPack.sampleRgb` treated them as 0..255 before YCbCr→RGB
+  reconstruction, so every sampled built-in film/LUT table clipped to near
+  magenta (R≈255, G≈0, B≈255). `sampleRgb` now converts Q8→8-bit by dividing by
+  256. Regression tests: `CubeParserTest` identity 9-cube returns neutral gray;
+  `PreviewRendererTest.builtinAndFilmPackPreviewDoesNotTurnPink` renders gray
+  through built-in and film identity tables and asserts no pink cast.
+- **Ricoh/custom LUT not in preset:** card LUT import only accepted 8.3 names
+  and the extension filter only matched `.CUB`; now it scans `.cube`/`.cub`/
+  `.CUB` (case-insensitive), accepts long/non-8.3 names via
+  `repository.importCube(..., requestedStem = null)`, allocates an 8.3 card stem,
+  and reports a note (e.g. `ricoh-positive.cube` → `RICOHPOS.CUB`). Library also
+  adds **Import .cube LUT** for any `.cube` file via Android picker.
+  `ExportServiceTest.directCardImportAcceptsLongCubeFilenameAndListsIt` covers
+  import, note, stem allocation and idempotent reload.
+- **Emulator API 35 verification:** seeded the pinned `NOVALUTS.BIN`; film
+  `Portrait 400` and built-in LUT `Teal & Orange` previews rendered with no pink
+  cast (`21_film_preview_fixed.png`, `22_lut_preview_fixed.png`); selected card
+  LUTS folder containing `ricoh-positive.cube` → UI reported imported as
+  `RICOHPOS.CUB` and listed note (`23_ricoh_lut_imported.png`); LUT picker shows
+  `Card: RICOHPOS.CUB — ricoh-positive (33³, 862562 B)`
+  (`24_ricoh_lut_in_picker.png`) and applying it updates the recipe
+  (`25_ricoh_lut_applied_preview.png`).
+- Ricoh LUTs are custom card LUTs: they appear under **Editor → LUT → Change**
+  (Card category), not in the pinned **Film** catalog list.
+
 ## Screenshots (`docs/screenshots/`)
 
 | File | Shows |
@@ -206,6 +236,11 @@ slot replacement clears exported state and persists after another reopen.
 | `18_direct_card_autoload_library.png` | v1.1.0 auto-loaded card recipes (R1/R2/R8) in library |
 | `19_direct_card_editor_write_button.png` | v1.1.0 editor with **Save & write card (R1)** |
 | `20_direct_card_write_report.png` | v1.1.0 direct card write result (`Replaced R1.NVR`) |
+| `21_film_preview_fixed.png` | v1.1.1 film preview with NOVALUTS pack — no pink cast |
+| `22_lut_preview_fixed.png` | v1.1.1 built-in LUT preview — no pink cast |
+| `23_ricoh_lut_imported.png` | v1.1.1 long-name `ricoh-positive.cube` imported as `RICOHPOS.CUB` |
+| `24_ricoh_lut_in_picker.png` | v1.1.1 Ricoh LUT listed as Card LUT in picker |
+| `25_ricoh_lut_applied_preview.png` | v1.1.1 Ricoh card LUT applied to recipe |
 
 ## Clearly separate: verified vs still pending
 

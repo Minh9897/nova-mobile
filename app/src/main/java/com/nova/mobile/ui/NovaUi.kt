@@ -111,6 +111,7 @@ fun NovaApp(vm: AppViewModel) {
     val photoMessage by vm.photoMessage.collectAsState()
     val editorMessage by vm.editorMessage.collectAsState()
     val importError by vm.importErrorDialog.collectAsState()
+    val lutMessage by vm.lutMessage.collectAsState()
     val showOnboarding by vm.showOnboarding.collectAsState()
     val packState by vm.packState.collectAsState()
     val lutAssets by vm.lutAssets.collectAsState()
@@ -221,6 +222,14 @@ fun NovaApp(vm: AppViewModel) {
             confirmButton = { TextButton(onClick = vm::clearImportError) { Text("OK") } },
         )
     }
+    if (lutMessage != null) {
+        AlertDialog(
+            onDismissRequest = vm::clearLutMessage,
+            title = { Text("LUT import") },
+            text = { Text(lutMessage!!) },
+            confirmButton = { TextButton(onClick = vm::clearLutMessage) { Text("OK") } },
+        )
+    }
 }
 
 @Composable
@@ -279,6 +288,9 @@ private fun LibraryScreen(vm: AppViewModel, items: List<com.nova.mobile.LibraryI
     val nvrPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { vm.importNvrFromUri(uri) }
     }
+    val lutPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importLutFromLibrary(uri)
+    }
 
     val filtered = items.filter { item ->
         val r = item.recipe
@@ -296,6 +308,7 @@ private fun LibraryScreen(vm: AppViewModel, items: List<com.nova.mobile.LibraryI
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.dismissOnboarding(); vm.openNewRecipe() }) { Text("New recipe") }
                         OutlinedButton(onClick = { vm.dismissOnboarding(); nvrPicker.launch(arrayOf("*/*")) }) { Text("Import .NVR") }
+                        OutlinedButton(onClick = { vm.dismissOnboarding(); lutPicker.launch(arrayOf("*/*")) }) { Text("Import .cube LUT") }
                         TextButton(onClick = vm::dismissOnboarding) { Text("Dismiss") }
                     }
                 }
@@ -306,6 +319,7 @@ private fun LibraryScreen(vm: AppViewModel, items: List<com.nova.mobile.LibraryI
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = vm::openNewRecipe) { Text("New recipe") }
             OutlinedButton(onClick = { nvrPicker.launch(arrayOf("*/*")) }) { Text("Import .NVR") }
+            OutlinedButton(onClick = { lutPicker.launch(arrayOf("*/*")) }) { Text("Import .cube LUT") }
         }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -874,7 +888,7 @@ private fun SlotsScreen(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
         Text("Card folders (SAF)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text("Pick NOVAREC and LUTS folders individually on the same SD card. Android may deny selecting the card root. Raw paths and all-files access are not used. Selecting a folder auto-loads R1–R8 recipes and LUTS/*.CUB into the library and binds them to their slots; later launches reload the persisted folder.", style = MaterialTheme.typography.labelSmall)
+        Text("Pick NOVAREC and LUTS folders individually on the same SD card. Android may deny selecting the card root. Raw paths and all-files access are not used. Selecting a folder auto-loads R1–R8 recipes and any .cube/.CUB LUTs (long names accepted; camera-visible 8.3 names are allocated on import) into the library and binds them to their slots; later launches reload the persisted folder.", style = MaterialTheme.typography.labelSmall)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("NOVAREC: " + if (cardFolders.containsKey(CardFolder.NOVAREC)) "selected" else "not selected", modifier = Modifier.weight(1f))
             OutlinedButton(onClick = { novarecPicker.launch(null) }) { Text("Select NOVAREC") }

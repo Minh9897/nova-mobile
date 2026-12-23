@@ -92,6 +92,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarding_seen", false))
     val editorMessage = MutableStateFlow<String?>(null)
     val importErrorDialog = MutableStateFlow<String?>(null)
+    val lutMessage = MutableStateFlow<String?>(null)
     val editorRecipe = MutableStateFlow<Recipe?>(null)
     val editorDirty = MutableStateFlow(false)
     val editorIsNew = MutableStateFlow(false)
@@ -516,6 +517,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         importErrorDialog.value = null
     }
 
+    fun clearLutMessage() {
+        lutMessage.value = null
+    }
+
+    fun importLutFromLibrary(uri: Uri) {
+        viewModelScope.launch {
+            val result = importLutFromUri(uri, null)
+            result.onSuccess { r ->
+                val name = r.asset.displayName.ifBlank { r.asset.fileName }
+                lutMessage.value = "Imported LUT '$name' as ${r.asset.cardStem}.CUB." +
+                    (r.note?.let { " $it" } ?: "") +
+                    " Choose it in Editor -> LUT -> Change -> Card: ${r.asset.cardStem}.CUB."
+            }.onFailure { lutMessage.value = "LUT import failed: ${it.message}" }
+        }
+    }
+
     private suspend fun currentResolver(): RecipeResolver = RecipeResolver(
         catalog,
         repository.lutEntitiesNow().map { it.toInfo() },
@@ -595,10 +612,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 append("Loaded ${res.importedRecipes.size} recipe(s)")
                 if (res.importedLuts.isNotEmpty()) append(" and ${res.importedLuts.size} LUT(s)")
                 if (res.scannedRecipes.isNotEmpty()) append(" from card (${res.scannedRecipes.joinToString(", ") { "R${it.first}" }} present)")
-                if (res.conflicts.isNotEmpty() || res.errors.isNotEmpty()) append("; see notes below")
+                if (res.notes.isNotEmpty() || res.conflicts.isNotEmpty() || res.errors.isNotEmpty()) append("; see notes below")
                 append(".")
             }
-            val details = (res.errors + res.conflicts).distinct()
+            val details = (res.notes + res.errors + res.conflicts).distinct()
             cardMessage.value = if (details.isEmpty()) summary else summary + " " + details.joinToString(" | ")
             scheduleRender()
             cardMessage.value!!
