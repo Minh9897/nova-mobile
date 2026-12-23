@@ -23,8 +23,8 @@ in the NOVA repository.
 Planning / initial scaffolding. Implementation is tracked in the Multica
 **Nova** project:
 
-- mobile app issue: pending
-- camera-side recipe import / quick-pick issue: pending
+- mobile app issue: MINH-98 (NOVA Mobile: Android APK recipe editor with SD-card export)
+- camera-side recipe import / quick-pick issue: MINH-97 (Camera recipes: import NOVA Mobile presets from SD card + quick-pick in NOVA launcher)
 
 ## Planned stack
 
