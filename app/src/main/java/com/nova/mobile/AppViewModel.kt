@@ -20,11 +20,13 @@ import com.nova.mobile.data.DeletePlan
 import com.nova.mobile.data.LutAssetEntity
 import com.nova.mobile.data.LutImportResult
 import com.nova.mobile.data.NovaRepository
+import com.nova.mobile.data.RecipeGroups
 import com.nova.mobile.lut.CubeParser
 import com.nova.mobile.recipe.LutBase
 import com.nova.mobile.recipe.LutRef
 import com.nova.mobile.recipe.Recipe
 import com.nova.mobile.recipe.RecipeCodec
+import com.nova.mobile.recipe.RecipeMetadata
 import com.nova.mobile.recipe.RecipeResolver
 import com.nova.mobile.recipe.RecipeResolution
 import com.nova.mobile.recipe.RecipeRules
@@ -36,10 +38,13 @@ import com.nova.mobile.render.PreviewRenderer
 import com.nova.mobile.share.NvrImport
 import com.nova.mobile.share.NvrImportOutcome
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,7 +52,7 @@ import java.io.File
 import java.io.InputStream
 import kotlin.math.max
 
-enum class Screen { LIBRARY, EDITOR, SLOTS, ABOUT }
+enum class Screen { LIBRARY, EDITOR, LUTS, SLOTS, ABOUT }
 
 data class ResolvedRecipe(
     val recipe: Recipe,
@@ -79,6 +84,8 @@ data class Snapshot(
     val library: List<LibraryItem>,
 )
 
+data class GalleryRender(val bitmap: Bitmap, val warnings: List<String>)
+
 private data class RenderPayload(val bitmap: Bitmap, val warnings: List<String>)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,11 +96,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("nova_mobile_prefs", Context.MODE_PRIVATE)
 
     val screen = MutableStateFlow(Screen.LIBRARY)
+    val groupedView = MutableStateFlow(prefs.getBoolean("grouped_view", false))
+
+    fun setGroupedView(grouped: Boolean) {
+        groupedView.value = grouped
+        prefs.edit().putBoolean("grouped_view", grouped).apply()
+    }
     val showOnboarding = MutableStateFlow(!prefs.getBoolean("onboarding_seen", false))
     val editorMessage = MutableStateFlow<String?>(null)
     val importErrorDialog = MutableStateFlow<String?>(null)
     val lutMessage = MutableStateFlow<String?>(null)
+    val importingLut = MutableStateFlow(false)
     val editorRecipe = MutableStateFlow<Recipe?>(null)
+    val libraryPreviewRecipe = MutableStateFlow<Recipe?>(null)
     val editorDirty = MutableStateFlow(false)
     val editorIsNew = MutableStateFlow(false)
     private var editorBaseline: Recipe? = null
@@ -109,6 +124,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sourcePixels: IntArray? = null
     private var sourceW = 0
     private var sourceH = 0
+    private var sourceRequest = 0L
 
     val cardFolders = MutableStateFlow(loadCardFolders())
     val cardScan = MutableStateFlow<List<CardSlotScan>>(emptyList())
@@ -148,6 +164,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         Snapshot(emptyList(), (1..8).map { SlotUi(it, null, false, false, null) }, emptyList())
     )
 
+    internal val groups = combine(recipesFlow, repository.observeGroupChoices()) { recipes, choices ->
+        RecipeGroups.build(recipes, choices)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), RecipeGroups())
+
+    fun groupRecipes(primaryId: String, members: Set<String>) {
+        viewModelScope.launch { repository.groupRecipes(primaryId, members) }
+    }
+
+    fun keepSeparate(ids: Collection<String>) {
+        viewModelScope.launch { repository.keepSeparate(ids) }
+    }
+
+    fun resetGrouping(id: String) {
+        viewModelScope.launch { repository.resetGrouping(id) }
+    }
+
+    suspend fun mergeRecipes(keep: Recipe, remove: Recipe) = repository.mergeRecipes(keep, remove)
+
     val editorResolution: StateFlow<RecipeResolution?> = combine(
         editorRecipe, lutsFlow, container.packState
     ) { recipe, luts, pack ->
@@ -165,13 +200,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         // Generate the license-cleared test chart so the app works without a card or photo.
+        useTestChart()
         viewModelScope.launch {
-            val chart = withContext(Dispatchers.Default) { ImageLoader.createTestChart() }
-            setSource(chart, "Generated test chart (license-cleared)")
+            container.packState.collect { scheduleRender() }
         }
-        // Re-render when the selected NOVALUTS.BIN changes.
         viewModelScope.launch {
-            container.packState.collect { if (editorRecipe.value != null) scheduleRender() }
+            lutsFlow.collect { scheduleRender() }
+        }
+        viewModelScope.launch {
+            recipesFlow.collect { recipes ->
+                val selected = libraryPreviewRecipe.value ?: return@collect
+                val updated = recipes.firstOrNull { it.id == selected.id } ?: return@collect
+                if (updated != selected) {
+                    libraryPreviewRecipe.value = updated
+                    scheduleRender()
+                }
+            }
         }
         // Direct card mode: folders persist via SAF; reload card recipes/LUTs on launch.
         if (cardFolders.value.isNotEmpty()) {
@@ -196,6 +240,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNewRecipe() {
+        closeLibraryPreview()
         val recipe = Recipe.neutral().copy(exportName = "")
         editorBaseline = null
         editorIsNew.value = true
@@ -214,6 +259,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun openLoadedRecipe(r: Recipe) {
+        closeLibraryPreview()
         editorBaseline = r
         editorIsNew.value = false
         editorDirty.value = false
@@ -230,8 +276,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         renderRunner.cancel()
+        isRendering.value = false
         editorRecipe.value = null
         screen.value = Screen.LIBRARY
+    }
+
+    fun openLuts() {
+        screen.value = Screen.LUTS
     }
 
     fun openSlots() {
@@ -243,8 +294,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelEditor() {
-        // Cancel leaves the saved copy intact; unsaved edits are discarded.
+        // Don't flash the last recipe while the next preview is rendering.
         renderRunner.cancel()
+        previewBitmap.value = null
+        previewWarnings.value = emptyList()
+        isRendering.value = false
         editorRecipe.value = null
         editorDirty.value = false
         editorBaseline = null
@@ -315,7 +369,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetFilmSection() {
         val cur = editorRecipe.value ?: return
-        selectFilm(null)
+        val (next, message) = RecipeRules.selectFilm(cur, null, catalog)
+        updateEditorRecipe(next.copy(strength = 100, lutOpacity = if (next.lut == null) 100 else next.lutOpacity), message)
     }
 
     fun resetLutSection() {
@@ -369,7 +424,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         editorDirty.value = false
         editorIsNew.value = false
         editorMessage.value = if (res.ok) "Saved" else "Saved as an incomplete draft; export is blocked until references resolve."
-        scheduleRender()
         return true
     }
 
@@ -386,11 +440,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun clearLocalSlot(slot: Int) = repository.assignSlot(slot, null)
 
     // ---------------- Photo preview ----------------
+    fun openLibraryPreview(recipe: Recipe) {
+        renderRunner.cancel()
+        libraryPreviewRecipe.value = recipe
+        previewBitmap.value = null
+        previewWarnings.value = emptyList()
+        isRendering.value = false
+        scheduleRender()
+    }
+
+    fun closeLibraryPreview() {
+        if (libraryPreviewRecipe.value == null) return
+        libraryPreviewRecipe.value = null
+        renderRunner.cancel()
+        previewBitmap.value = null
+        previewWarnings.value = emptyList()
+        isRendering.value = false
+        if (screen.value == Screen.EDITOR) scheduleRender()
+    }
+
     fun loadPhoto(uri: Uri) {
+        val request = ++sourceRequest
+        isLoadingPhoto.value = true
+        photoMessage.value = null
         viewModelScope.launch {
-            isLoadingPhoto.value = true
-            photoMessage.value = null
             val result = runCatching { withContext(Dispatchers.IO) { ImageLoader.loadSampled(app, uri) } }
+            if (request != sourceRequest) return@launch
             result.fold(
                 onSuccess = { bmp ->
                     setSource(bmp, "Selected photo (read-only, sampled for screen)")
@@ -405,15 +480,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun useTestChart() {
+        val request = ++sourceRequest
+        isLoadingPhoto.value = false
         viewModelScope.launch {
             val chart = withContext(Dispatchers.Default) { ImageLoader.createTestChart() }
+            if (request != sourceRequest) return@launch
             setSource(chart, "Generated test chart (license-cleared)")
             photoMessage.value = null
         }
     }
 
+    suspend fun renderGalleryImage(recipe: Recipe, source: Bitmap, maxDimension: Int): GalleryRender =
+        withContext(Dispatchers.Default) {
+            require(maxDimension > 0) { "maxDimension must be positive" }
+            val largest = max(source.width, source.height)
+            val scaled = if (largest > maxDimension) {
+                val width = (source.width.toLong() * maxDimension / largest).toInt().coerceAtLeast(1)
+                val height = (source.height.toLong() * maxDimension / largest).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(source, width, height, true)
+            } else {
+                source
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                val width = scaled.width
+                val height = scaled.height
+                val pixels = IntArray(width * height)
+                scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+                val pack = container.packState.value?.pack
+                val lut = recipe.lut as? LutRef.Card
+                val cubes = if (lut != null) {
+                    val assets = repository.lutEntitiesNow()
+                    container.cubeMap(assets.filter { it.cardStem.equals(lut.stem, ignoreCase = true) })
+                } else {
+                    emptyMap()
+                }
+                currentCoroutineContext().ensureActive()
+                val result = PreviewRenderer(catalog).render(pixels, width, height, recipe, pack, cubes)
+                currentCoroutineContext().ensureActive()
+                GalleryRender(Bitmap.createBitmap(result.pixels, width, height, Bitmap.Config.ARGB_8888), result.warnings)
+            } finally {
+                if (scaled !== source) scaled.recycle()
+            }
+        }
+
     private fun scheduleRender() {
-        val recipe = editorRecipe.value ?: return
+        val recipe = libraryPreviewRecipe.value ?: editorRecipe.value ?: return
         val pixels = sourcePixels ?: return
         val w = sourceW
         val h = sourceH
@@ -490,6 +602,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         scheduleRender()
     }
 
+    suspend fun importRecipeMetadata(uri: Uri) {
+        val recipeId = editorRecipe.value?.id ?: return
+        try {
+            val metadata = withContext(Dispatchers.IO) {
+                val bytes = readBytesLimited(uri, RecipeMetadata.MAX_BYTES)
+                require(bytes.size <= RecipeMetadata.MAX_BYTES) { "File is larger than 1 MB" }
+                val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                RecipeMetadata.parse(text)
+            }
+            val current = editorRecipe.value
+            if (screen.value == Screen.EDITOR && current?.id == recipeId) {
+                updateEditorRecipe(metadata.applyTo(current), "Metadata imported. Save to keep changes.")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (screen.value == Screen.EDITOR && editorRecipe.value?.id == recipeId) {
+                editorMessage.value = "Metadata import failed: ${e.message ?: "Invalid JSON"}"
+            }
+        }
+    }
+
     suspend fun importNvrFromUri(uri: Uri) {
         val bytes = withContext(Dispatchers.IO) {
             try {
@@ -522,14 +656,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importLutFromLibrary(uri: Uri) {
+        if (importingLut.value) return
         viewModelScope.launch {
-            val result = importLutFromUri(uri, null)
-            result.onSuccess { r ->
-                val name = r.asset.displayName.ifBlank { r.asset.fileName }
-                lutMessage.value = "Imported LUT '$name' as ${r.asset.cardStem}.CUB." +
-                    (r.note?.let { " $it" } ?: "") +
-                    " Choose it in Editor -> LUT -> Change -> Card: ${r.asset.cardStem}.CUB."
-            }.onFailure { lutMessage.value = "LUT import failed: ${it.message}" }
+            importingLut.value = true
+            try {
+                lutMessage.value = importLutFromUri(uri).fold(
+                    onSuccess = { result ->
+                        val asset = result.asset
+                        val status = if (result.deduplicated) "Already imported" else "Added"
+                        "$status: ${asset.displayName} (${asset.cardStem}.CUB)." +
+                            (result.note?.let { " $it" } ?: "") +
+                            "\n\nIn a recipe, open LUT → Choose LUT to use it."
+                    },
+                    onFailure = { "LUT import failed: ${it.message}" },
+                )
+            } finally {
+                importingLut.value = false
+            }
+        }
+    }
+
+    fun removeLut(id: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { container.removeLut(id) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                lutMessage.value = "Could not remove LUT: ${e.message}"
+            }
+        }
+    }
+
+    suspend fun prepareShareLut(id: String): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val asset = repository.lut(id) ?: error("This LUT is no longer in the library.")
+            val file = container.blobs.file(asset.storedPath)
+            check(file.isFile) { "The LUT file is missing." }
+            val name = when (asset.fileName.substringAfterLast('.', "").lowercase()) {
+                "cube", "cub" -> asset.fileName
+                else -> "${asset.cardStem}.CUB"
+            }
+            FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", file, name)
         }
     }
 
@@ -567,7 +734,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val key = if (folder == CardFolder.NOVAREC) "card_novarec_uri" else "card_luts_uri"
         prefs.edit().remove(key).apply()
         cardFolders.value = loadCardFolders()
-        cardScan.value = emptyList()
+        if (folder == CardFolder.NOVAREC) cardScan.value = emptyList()
+        cardMessage.value = "Disconnected ${folder.name}. No card files were deleted."
     }
 
     private fun exportService(): ExportService {
@@ -586,9 +754,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return try {
             val scan = exportService().scanCardSlots()
             cardScan.value = scan
-            cardMessage.value = if (scan.isEmpty()) "No R1.NVR..R8.NVR files found in NOVAREC." else "Read ${scan.size} existing slot name(s) from card."
+            cardMessage.value = if (scan.isEmpty()) "No recipes found in NOVAREC." else "On card: ${scan.joinToString { "R${it.slot}" }}"
             Result.success(scan)
         } catch (e: Exception) {
+            cardScan.value = emptyList()
             cardMessage.value = "Card scan failed: ${e.message ?: "provider error"}"
             Result.failure(e)
         }
@@ -608,18 +777,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return try {
             val res = exportService().importCardContents()
             cardScan.value = res.scannedRecipes.map { (slot, recipe) -> CardSlotScan(slot, "R$slot.NVR", recipe.exportName) }
-            val summary = buildString {
-                append("Loaded ${res.importedRecipes.size} recipe(s)")
-                if (res.importedLuts.isNotEmpty()) append(" and ${res.importedLuts.size} LUT(s)")
-                if (res.scannedRecipes.isNotEmpty()) append(" from card (${res.scannedRecipes.joinToString(", ") { "R${it.first}" }} present)")
-                if (res.notes.isNotEmpty() || res.conflicts.isNotEmpty() || res.errors.isNotEmpty()) append("; see notes below")
-                append(".")
-            }
-            val details = (res.notes + res.errors + res.conflicts).distinct()
-            cardMessage.value = if (details.isEmpty()) summary else summary + " " + details.joinToString(" | ")
+            val summary = buildList {
+                if (res.scannedRecipes.isNotEmpty()) add("On card: ${res.scannedRecipes.joinToString { "R${it.first}" }}")
+                if (res.importedRecipes.isNotEmpty()) add("Recipes imported: ${res.importedRecipes.size}")
+                if (res.importedLuts.isNotEmpty()) add("LUTs imported: ${res.importedLuts.size}")
+            }.joinToString(" · ")
+            val details = (res.errors + res.conflicts + res.notes).distinct()
+            cardMessage.value = (listOf(summary) + details).filter { it.isNotBlank() }
+                .joinToString("\n").ifEmpty { "No recipes found in NOVAREC." }
             scheduleRender()
             cardMessage.value!!
         } catch (e: Exception) {
+            cardScan.value = emptyList()
             cardMessage.value = "Card load failed: ${e.message ?: "provider error"}"
             cardMessage.value!!
         } finally {
@@ -640,8 +809,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         refreshCardScan()
         return results
     }
-
-    fun contextForIntents(): Context = app
 
     suspend fun prepareShareNvr(): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {

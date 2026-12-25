@@ -18,6 +18,26 @@ class RepositoryTest {
         return Triple(NovaRepository(dao, blobs, TestData.catalog), dao, blobs)
     }
 
+    @Test fun recipeMetadataSurvivesSavingAndDuplication() = runTest {
+        val (repo, _, _) = repo()
+        val original = Recipe(
+            title = "Original",
+            description = "Line one\nLine two",
+            tags = listOf("street, night", "quotes \" and \\ slash", "夜"),
+        )
+
+        repo.saveRecipe(original)
+        val saved = repo.recipe(original.id)!!
+        assertEquals(original.description, saved.description)
+        assertEquals(original.tags, saved.tags)
+
+        val duplicate = repo.duplicateRecipe(original.id)!!
+        assertNotEquals(original.id, duplicate.id)
+        assertEquals(original.description, duplicate.description)
+        assertEquals(original.tags, duplicate.tags)
+        assertEquals(duplicate, repo.recipe(duplicate.id))
+    }
+
     @Test fun importCubeValidatesCopiesDeduplicatesAndDisambiguatesNames() = runTest {
         val (repo, _, blobs) = repo()
         val warmBytes = TestData.warmCube.toByteArray()

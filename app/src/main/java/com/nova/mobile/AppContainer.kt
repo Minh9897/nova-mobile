@@ -74,6 +74,11 @@ class AppContainer(context: Context) {
         packFile.delete()
     }
 
+    suspend fun removeLut(id: String) {
+        repository.removeLut(id)
+        cubeCache.remove(id)
+    }
+
     fun cubeFor(entity: com.nova.mobile.data.LutAssetEntity): CubeData? {
         cubeCache[entity.id]?.let { return it }
         return runCatching {

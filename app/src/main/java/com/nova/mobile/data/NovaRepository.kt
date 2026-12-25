@@ -26,9 +26,12 @@ class AndroidLutBlobStore(private val dir: File) : LutBlobStore {
         return f.name
     }
 
-    override fun read(path: String): ByteArray = File(dir, path).readBytes()
-    override fun exists(path: String): Boolean = File(dir, path).isFile
-    override fun delete(path: String) { File(dir, path).delete() }
+    fun file(path: String) = File(dir, path)
+    override fun read(path: String): ByteArray = file(path).readBytes()
+    override fun exists(path: String): Boolean = file(path).isFile
+    override fun delete(path: String) {
+        java.nio.file.Files.deleteIfExists(file(path).toPath())
+    }
 }
 
 data class LutImportResult(
@@ -77,6 +80,22 @@ class NovaRepository(
         dao.upsertRecipe(RecipeEntity.fromDomain(copy))
         return copy
     }
+
+    fun observeGroupChoices() = dao.observeGroupChoices()
+
+    suspend fun groupRecipes(primaryId: String, members: Set<String>) {
+        require(primaryId in members && members.size >= 2)
+        val groupId = UUID.randomUUID().toString()
+        dao.saveGroupChoices(members.map { GroupChoice(it, groupId, it == primaryId) })
+    }
+
+    suspend fun keepSeparate(ids: Collection<String>) {
+        dao.saveGroupChoices(ids.map { GroupChoice(it, null) })
+    }
+
+    suspend fun resetGrouping(id: String) = dao.resetGrouping(id)
+
+    suspend fun mergeRecipes(keep: Recipe, remove: Recipe) = dao.mergeRecipes(keep, remove)
 
     suspend fun setFavorite(id: String, favorite: Boolean) {
         val r = dao.recipe(id) ?: return
@@ -135,6 +154,8 @@ class NovaRepository(
     suspend fun lutBySha(sha: String): LutAssetEntity? = dao.lutBySha(sha)
 
     fun readLutBytes(entity: LutAssetEntity): ByteArray = blobs.read(entity.storedPath)
+
+    suspend fun removeLut(id: String) = dao.removeLut(id, blobs)
 
     /**
      * Validates, deduplicates and stores an imported .cube file in app-private storage.

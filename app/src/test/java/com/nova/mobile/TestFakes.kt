@@ -4,6 +4,7 @@ import com.nova.mobile.card.CardFile
 import com.nova.mobile.card.CardFolder
 import com.nova.mobile.card.CardFs
 import com.nova.mobile.card.CardFsException
+import com.nova.mobile.data.GroupChoice
 import com.nova.mobile.data.LutAssetEntity
 import com.nova.mobile.data.LutBlobStore
 import com.nova.mobile.data.NovaDao
@@ -32,7 +33,19 @@ class FakeNovaDao : NovaDao {
     override suspend fun upsertRecipe(entity: RecipeEntity) {
         recipeList.removeAll { it.id == entity.id }; recipeList.add(entity); refresh()
     }
-    override suspend fun deleteRecipeById(id: String) { recipeList.removeAll { it.id == id }; refresh() }
+    override suspend fun deleteRecipeById(id: String) {
+        recipeList.removeAll { it.id == id }
+        resetGrouping(id)
+        refresh()
+    }
+    private val choices = MutableStateFlow<List<GroupChoice>>(emptyList())
+    override fun observeGroupChoices(): Flow<List<GroupChoice>> = choices
+    override suspend fun saveGroupChoices(choices: List<GroupChoice>) {
+        this.choices.value = (this.choices.value + choices).associateBy { it.recipeId }.values.toList()
+    }
+    override suspend fun resetGrouping(id: String) {
+        choices.value = choices.value.filterNot { it.recipeId == id }
+    }
     override fun observeLuts(): Flow<List<LutAssetEntity>> = lutsFlow
     override suspend fun lutsNow(): List<LutAssetEntity> = lutList.sortedBy { it.displayName.lowercase() }
     override suspend fun lutBySha(sha: String): LutAssetEntity? = lutList.firstOrNull { it.sha256 == sha }
@@ -41,6 +54,13 @@ class FakeNovaDao : NovaDao {
     override suspend fun lutsByFileName(name: String): List<LutAssetEntity> = lutList.filter { it.fileName.equals(name, ignoreCase = true) }
     override suspend fun upsertLut(entity: LutAssetEntity) {
         lutList.removeAll { it.id == entity.id }; lutList.add(entity); refresh()
+    }
+    override suspend fun deleteUnusedLut(id: String): Int {
+        val asset = lut(id) ?: return 0
+        if (recipeList.any { it.lutKind == "card" && it.lutValue.equals(asset.cardStem, ignoreCase = true) }) return 0
+        lutList.remove(asset)
+        refresh()
+        return 1
     }
     override fun observeSlots(): Flow<List<SlotEntity>> = slotsFlow
     override suspend fun slotsNow(): List<SlotEntity> = slotMap.values.toList()

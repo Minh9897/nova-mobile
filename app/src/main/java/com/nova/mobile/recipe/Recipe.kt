@@ -62,6 +62,8 @@ data class Recipe(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val draft: Boolean = false,
+    val description: String = "",
+    val tags: List<String> = emptyList(),
 ) {
     fun neutralCopy(newId: Boolean = false, newExportName: String = exportName): Recipe = copy(
         id = if (newId) UUID.randomUUID().toString() else id,

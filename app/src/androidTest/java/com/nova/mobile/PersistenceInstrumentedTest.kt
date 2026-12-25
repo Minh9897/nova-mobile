@@ -11,6 +11,7 @@ import com.nova.mobile.data.NovaRepository
 import com.nova.mobile.recipe.LutBase
 import com.nova.mobile.recipe.LutRef
 import com.nova.mobile.recipe.Recipe
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +31,7 @@ class PersistenceInstrumentedTest {
 
     private fun open() {
         db = Room.databaseBuilder(context, NovaDatabase::class.java, dbName)
+            .addMigrations(NovaDatabase.MIGRATION_2_3)
             .allowMainThreadQueries().build()
         val catalog = Catalog.fromJson(context.assets.open("catalog.json").bufferedReader().use { it.readText() })
         repo = NovaRepository(db.dao(), AndroidLutBlobStore(File(context.cacheDir, "test-luts")), catalog)
@@ -45,6 +47,55 @@ class PersistenceInstrumentedTest {
         db.close()
         context.deleteDatabase(dbName)
         File(context.cacheDir, "test-luts").deleteRecursively()
+    }
+
+    @Test fun migrationGroupingAndConfirmedMergePreserveRecipesAndSlots() = runBlocking {
+        val original = Recipe(title = "Original", exportName = "First", tags = listOf("night"))
+        val copy = Recipe(title = "Copy", exportName = "Second")
+        val third = Recipe(title = "Other", exportName = "Other", contrast = 70)
+        val ids = setOf(original.id, copy.id, third.id)
+        for (recipe in listOf(original, copy, third)) repo.saveRecipe(recipe)
+        repo.assignSlot(2, copy.id)
+        repo.assignSlot(7, copy.id)
+        repo.markSlotExported(2, copy.id, "old-camera-name")
+        db.close()
+        // Recreate the v2 schema in this test's private database, then exercise Room's migration validation.
+        context.openOrCreateDatabase(dbName, Context.MODE_PRIVATE, null).use {
+            it.execSQL("DROP TABLE recipe_groups")
+            it.version = 2
+        }
+        open()
+        assertEquals(original.tags, repo.recipe(original.id)!!.tags)
+        repo.groupRecipes(third.id, ids)
+        repo.setFavorite(copy.id, true)
+        db.close()
+        open()
+        val choices = repo.observeGroupChoices().first()
+        assertEquals(ids, choices.map { it.recipeId }.toSet())
+        assertEquals(third.id, choices.single { it.isPrimary }.recipeId)
+        assertEquals(1, choices.map { it.groupId }.distinct().size)
+        repo.keepSeparate(setOf(copy.id))
+        db.close()
+        open()
+        assertNull(repo.observeGroupChoices().first().single { it.recipeId == copy.id }.groupId)
+        repo.resetGrouping(copy.id)
+        assertEquals(2, repo.observeGroupChoices().first().size)
+        repo.keepSeparate(ids)
+        db.close()
+        open()
+        assertEquals(ids, repo.observeGroupChoices().first().filter { it.groupId == null }.map { it.recipeId }.toSet())
+        val keep = repo.recipe(original.id)!!
+        val remove = repo.recipe(copy.id)!!
+        assertEquals(false, repo.mergeRecipes(repo.recipe(third.id)!!, remove))
+        assertEquals(listOf(2, 7), repo.deletePlan(copy.id).affectedSlots)
+        assertEquals(true, repo.mergeRecipes(keep, remove))
+        db.close()
+        open()
+        assertNull(repo.recipe(copy.id))
+        assertEquals(keep, repo.recipe(original.id))
+        assertEquals(listOf(2, 7), repo.deletePlan(original.id).affectedSlots)
+        assertEquals("old-camera-name", repo.slotStatesNow()[1].exportedFingerprint)
+        assertEquals(setOf(original.id, third.id), repo.observeGroupChoices().first().map { it.recipeId }.toSet())
     }
 
     @Test fun recipeLutFavoriteSlotAndExportedStateSurviveReopen() = runBlocking {

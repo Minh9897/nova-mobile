@@ -2,7 +2,10 @@ package com.nova.mobile.data
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
+import com.nova.mobile.recipe.Recipe
+import com.nova.mobile.recipe.RecipeSimilarity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -21,6 +24,32 @@ interface NovaDao {
 
     @Query("DELETE FROM recipes WHERE id = :id")
     suspend fun deleteRecipeById(id: String)
+
+    @Query("SELECT * FROM recipe_groups")
+    fun observeGroupChoices(): Flow<List<GroupChoice>>
+
+    @Upsert
+    suspend fun saveGroupChoices(choices: List<GroupChoice>)
+
+    @Query("DELETE FROM recipe_groups WHERE recipeId = :id")
+    suspend fun resetGrouping(id: String)
+
+    @Transaction
+    suspend fun mergeRecipes(keep: Recipe, remove: Recipe): Boolean {
+        // Reject stale confirmations, including metadata changes since comparison, and
+        // anything below the similarity floor that the comparison UI offers to merge.
+        if (keep.id == remove.id || recipe(keep.id)?.toDomain() != keep ||
+            recipe(remove.id)?.toDomain() != remove ||
+            RecipeSimilarity.score(keep, remove) < RecipeSimilarity.SUGGEST
+        ) return false
+        for (slot in slotsNow()) {
+            // Fingerprints describe the actual card file. A new export name will show as pending.
+            if (slot.recipeId == remove.id) upsertSlot(slot.copy(recipeId = keep.id))
+        }
+        resetGrouping(remove.id)
+        deleteRecipeById(remove.id)
+        return true
+    }
 
     @Query("SELECT * FROM luts ORDER BY displayName COLLATE NOCASE")
     fun observeLuts(): Flow<List<LutAssetEntity>>
@@ -42,6 +71,22 @@ interface NovaDao {
 
     @Upsert
     suspend fun upsertLut(entity: LutAssetEntity)
+
+    // A recipe may have been saved since the confirmation dialog opened.
+    @Query("""
+        DELETE FROM luts WHERE id = :id AND NOT EXISTS (
+            SELECT 1 FROM recipes WHERE lutKind = 'card' AND lutValue = luts.cardStem COLLATE NOCASE
+        )
+    """)
+    suspend fun deleteUnusedLut(id: String): Int
+
+    @Transaction
+    suspend fun removeLut(id: String, blobs: LutBlobStore) {
+        val asset = lut(id) ?: return
+        check(deleteUnusedLut(id) == 1) { "A recipe uses this LUT. Change its LUT before removing it." }
+        // Roll back the row if the private file could not be deleted.
+        blobs.delete(asset.storedPath)
+    }
 
     @Query("SELECT * FROM slots")
     fun observeSlots(): Flow<List<SlotEntity>>

@@ -1,11 +1,14 @@
 package com.nova.mobile.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
 import com.nova.mobile.recipe.LutAssetInfo
 import com.nova.mobile.recipe.LutBase
 import com.nova.mobile.recipe.LutRef
 import com.nova.mobile.recipe.Recipe
+import org.json.JSONArray
 
 @Entity(tableName = "recipes")
 data class RecipeEntity(
@@ -36,6 +39,8 @@ data class RecipeEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val draft: Boolean,
+    @ColumnInfo(defaultValue = "''") val description: String = "",
+    @ColumnInfo(defaultValue = "'[]'") val tagsJson: String = "[]",
 ) {
     fun toDomain(): Recipe = Recipe(
         id = id,
@@ -68,6 +73,8 @@ data class RecipeEntity(
         createdAt = createdAt,
         updatedAt = updatedAt,
         draft = draft,
+        description = description,
+        tags = JSONArray(tagsJson).let { array -> List(array.length()) { array.getString(it) } },
     )
 
     companion object {
@@ -107,9 +114,25 @@ data class RecipeEntity(
             createdAt = r.createdAt,
             updatedAt = r.updatedAt,
             draft = r.draft,
+            description = r.description,
+            tagsJson = JSONArray(r.tags).toString(),
         )
     }
 }
+
+/** No row means automatic matching; a null group explicitly keeps this recipe separate. */
+@Entity(
+    tableName = "recipe_groups",
+    foreignKeys = [ForeignKey(
+        entity = RecipeEntity::class, parentColumns = ["id"], childColumns = ["recipeId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+)
+data class GroupChoice(
+    @PrimaryKey val recipeId: String,
+    val groupId: String?,
+    val isPrimary: Boolean = false,
+)
 
 @Entity(tableName = "luts")
 data class LutAssetEntity(

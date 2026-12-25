@@ -46,7 +46,7 @@ class PreviewRenderer(private val catalog: Catalog) {
         }
         val usePackFilm = filmLutName != null && pack != null && pack.contains(filmLutName)
         if (film != null && filmLutName != null && !usePackFilm) {
-            warnings += "Film LUT '$filmLutName' is unavailable in the selected NOVALUTS.BIN; approximate film colour is shown."
+            warnings += "Using approximate color for '$filmLutName'. Load a matching NOVALUTS.BIN for the film table."
         }
 
         val lut = recipe.lut

@@ -9,20 +9,63 @@ and preview; no account, network, telemetry or mandatory permission prompt.
 
 ## What it does
 
+Tap a recipe to edit it. **Recipe** holds the phone and camera names, photo
+picker, sharing and direct export. Swipe the tabs to reach **Film**, **LUT**,
+**WB**, **Tone**, **Color** and **Grain**. Hold the preview to compare with the
+original. **Save** stores changes on the phone and returns to the library or
+gallery where you started. Back lets you save, discard or keep editing.
+
+In **Slots**, assign recipes to R1–R8. Check the rows you want to copy and tap
+**Review export**. Verify names, occupied slots and LUTs before confirming.
+**Change → Unassign on phone** keeps the card file; deleting card files is a
+separate action. Eject the card in Android, then use **Tools → Recipes** on the
+camera. Turn the dial to preview, press SET to apply or Back to cancel.
+
 - **Library** — create, import, edit, rename, favorite, duplicate, delete and
-  search recipes (not limited to eight); named rows show film, LUT, favorite,
-  assigned slot badges and pending-export state. Delete lists affected slots
-  and never deletes shared LUTs, other recipes or card files.
+  search recipes (not limited to eight). In the editor, select existing tags
+  or add new ones, separated by commas. Filter by **Any (OR)** or **All (AND)**
+  of the selected tags. The gallery uses the same filters: tap the large photo
+  to switch between preview and original, or hold for a quick comparison.
+  **Edit recipe** opens the editor directly. Use **Preview** in the library to
+  assign or unassign camera slots without leaving the library.
+  Slot assignments stay on the phone until
+  exported to the card. Named rows show film, LUT, favorite, assigned slot
+  badges and pending-export state. Delete lists affected slots and never
+  deletes shared LUTs, other recipes or card files.
+- **Recipe groups** — switch from **Flat** to **Grouped** to stack recipes
+  with identical or nearly identical image settings. Names, tags, descriptions
+  and favorites do not affect matches. Film, variant, LUT and base must match;
+  smaller differences in adjustments score higher. Scores of 92% or more
+  group automatically, while 75–91% offers a comparison before grouping.
+  Expand a stack and open a recipe’s menu to compare differences, choose a
+  primary or **Group with…** other recipes manually. **Decouple** keeps one
+  recipe separate; **Ungroup all** keeps every member separate. Use **Allow
+  auto-grouping** to opt back in. Groups stay on this phone; edits and exports
+  remain independent. **Compare settings → Merge…** deletes a copy after
+  confirmation, for identical or similar recipes (75% or more, same film,
+  variant, LUT and base). The kept recipe retains its settings and details and
+  takes over the other recipe’s slots; the other recipe’s differing settings
+  are discarded. Card files stay unchanged.
 - **Recipe editor** — Film (catalog shelf names, valid variants, strength),
   Live LUT (built-in pack name or imported card `.cube`/`.CUB`, base, opacity),
   WB (Film WB + manual shifts), Tone, 8-band Color (saturation/hue), labelled
   still Grain. Defaults are neutral: no film/LUT, canonical, both strengths 100,
   camera base, Film WB on, manual WB/tone/mixer zero, film-default Lumix grain.
+  **Import metadata JSON** updates the open recipe's phone-only details; save the
+  recipe to keep the changes. Use a JSON object such as
+  `{"title":"Sunset","description":"Warm light","tags":["warm","travel"]}`.
+  Each field is optional; omitted fields remain unchanged, and an empty string
+  or empty tags array clears that field. Camera settings and name are unchanged.
 - **Photo preview** — Android Photo Picker or system document picker, EXIF
   rotation, screen-sized sampling, read-only source; generated license-cleared
   test chart when no photo is selected. Press-and-hold original comparison,
   explicit “Approximate preview” label, explicit warnings for missing assets.
-- **LUT import** — validates `.cube` 3D sizes 2…65, valid domains and exactly
+- **Custom LUTs** — tap **LUTs** beside **Slots**, then **Add LUT** to pick a
+  `.cube` or `.CUB` file. Use **Share** to send the file through a chat app.
+  **Remove** deletes only the phone’s imported copy after confirmation. If a
+  recipe uses it, change that recipe’s LUT first. Files on the SD card stay
+  intact and can be imported again on the next card sync.
+  Import validates 3D sizes 2…65, valid domains and exactly
   N³ finite RGB triples; rejects 1D/shaper, malformed, truncated and oversized
   inputs with actionable feedback. Files are copied into app storage (no URI
   dependency), identical content is deduplicated, different files with the same
@@ -30,10 +73,14 @@ and preview; no account, network, telemetry or mandatory permission prompt.
   free 8.3 name and updates the reference.
 - **NVR share/import** — `NOVA Recipe v1` encode/decode with strict bytes, field
   order, canonical decimals, CRC-32/ISO-HDLC and range/contract validation.
-  Imports are always new recipes. Valid recipes with unresolved references are
-  kept as visibly incomplete drafts and export is blocked until resolved.
+  Imports are always new recipes. Descriptions and tags stay on the phone and
+  are not included in `.NVR` files. Valid recipes with unresolved references
+  are kept as visibly incomplete drafts and export is blocked until resolved.
   `ACTION_SEND`/`ACTION_VIEW` intents and system picker are supported.
-- **Direct card mode (v1.1.0)** — After you pick `NOVAREC` and `LUTS` once, Android SAF persists access. Selecting a folder and every later launch auto-load `NOVAREC/R1..R8.NVR` into the library bound to their slots and import any `LUTS/*.cube` / `*.CUB` assets (deduplicated; long/non-8.3 filenames are accepted and allocated an 8.3 camera-visible stem), so card recipes resolve and preview. Identical reloads are idempotent; differing local slots are kept and reported as conflicts. Recipes assigned to slots show **Save & write card (R1…)** in the editor: Save then preflight/replace confirmation, backup, write and read-back verification directly to the card. Easy editing of card recipes without manual re-import; `NOVA.CFG` and `NOVAPn.CFG` are still never read or written.
+- **Direct card mode** — Android remembers the `NOVAREC` and optional `LUTS`
+  folders. On selection and launch the app loads recipes, imports and deduplicates
+  LUTs, and reports conflicts without replacing local edits. Assigned recipes
+  offer **Save & review export** in the editor.
 - **Slots & SD export** — R1–R8 independent of P profiles. Reads existing slot
   names when available, preflights selected changes, requires confirmation to
   replace occupied slots, writes required LUTs first then recipes, verifies
@@ -80,11 +127,12 @@ Optional emulator test (an Android emulator/device connected with API 26+):
 
 The exact recorded build checksum, device evidence and pending real-card/camera
 checks are in [docs/EVIDENCE.md](docs/EVIDENCE.md). Current app version is
-**1.1.2** (versionCode 4): adds `fsync` after every SAF card write before
-read-back verification/success, preventing an empty NVR when the card is pulled
-immediately after export. Includes 1.1.1 (direct card mode, fixed built-in
-film/LUT pink preview Q8 bug, long-name `.cube`/`.CUB` card LUT import and
-Library **Import .cube LUT**). v1.0.0 was the initial MINH-99 submission.
+**1.2.0** (versionCode 5): adds recipe groups (similarity matching, compare,
+merge, decouple), recipe tags with Any/All filtering, metadata JSON import,
+custom LUT management (import, share, remove, deduplicate) and gallery preview
+comparison. Includes 1.1.2 (`fsync` before SAF export success), 1.1.1 (direct
+card mode, fixed built-in film/LUT pink preview, long-name card LUT import) and
+1.1.0. v1.0.0 was the initial MINH-99 submission.
 
 ## SD-ready fixtures (for MINH-100)
 
